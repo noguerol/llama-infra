@@ -343,7 +343,7 @@ export function applyCachedSharedState(models: import("./types.ts").PiModel[]): 
 
 // ── Compat profile ─────────────────────────────────────────────────────────
 export function supportsThinkingBudget(kind: ServerKind | "unknown" | "auto" | undefined): boolean {
-	return kind === "llamacpp" || kind === "gufo" || kind === "lucebox" || kind === "vllm";
+	return kind === "llamacpp" || kind === "gufo" || kind === "basalt" || kind === "lucebox" || kind === "vllm";
 }
 
 /** Top-level thinking-budget field per server family (undefined = unsupported). */
@@ -360,6 +360,11 @@ export function thinkingBudgetField(
 	// and gufo answers 200 to unknown fields, so no status code can confirm either.
 	// Thinking itself is *not* affected: on/off works via thinkingFormat below.
 	if (kind === "llamacpp" || kind === "gufo" || kind === "lucebox") return THINKING_BUDGET_FIELD;
+	// basalt reads llama.cpp's `thinking_budget_tokens` (and its own
+	// `reasoning_budget_tokens`, Anthropic's `thinking.budget_tokens` and
+	// llama.cpp's `reasoning_budget`) — see serve/service_core.py reasoning_budget().
+	// It keeps llama.cpp's spelling so existing clients need no change.
+	if (kind === "basalt") return THINKING_BUDGET_FIELD;
 	return undefined;
 }
 
@@ -419,7 +424,12 @@ export function makeCompat(
 		// gufo reads the same chat_template_kwargs (docs: enable_thinking /
 		// reasoning_effort / preserve_thinking) and answers thinking models with
 		// `reasoning_content`, so the Qwen-style toggle applies unchanged.
-		...(kind === "llamacpp" || kind === "gufo" ? { thinkingFormat: "qwen-chat-template" as const } : {}),
+		// basalt turns thinking off from any of enable_thinking:false, an effort
+		// of "none", reasoning_budget:0 or reasoning:{enabled:false}, and reads
+		// chat_template_kwargs.reasoning_effort — so the same toggle works there.
+		...(kind === "llamacpp" || kind === "gufo" || kind === "basalt"
+			? { thinkingFormat: "qwen-chat-template" as const }
+			: {}),
 		...(disabled
 			? { thinkingTokenBudgetField: false as const, supportsThinkingTokenBudget: false }
 			: thinkingField

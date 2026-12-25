@@ -2,13 +2,13 @@
 
 ![llama-infra banner](https://raw.githubusercontent.com/noguerol/llama-infra/main/docs/banner.jpeg)
 
-**llama-infra** turns pi into a first-class citizen of your local LLM infrastructure. It is built primarily around **llama.cpp** and its family (ZINC, DwarfStar/ds4, lucebox, LM Studio), and now also speaks the most popular OpenAI-compatible runtimes — **vLLM / SGLang / TGI** — and the **halogen** and **gufo** engines. It probes any number of machines — localhost, LAN or Tailscale — discovers every served model, registers them into pi's native `/model` list, and gives you live Prometheus metrics, per-model thinking budgets, vision detection and a full configuration UI — all without leaving the pi prompt.
+**llama-infra** turns pi into a first-class citizen of your local LLM infrastructure. It is built primarily around **llama.cpp** and its family (ZINC, DwarfStar/ds4, lucebox, LM Studio), and now also speaks the most popular OpenAI-compatible runtimes — **vLLM / SGLang / TGI** — and the **halogen**, **gufo** and **basalt** engines. It probes any number of machines — localhost, LAN or Tailscale — discovers every served model, registers them into pi's native `/model` list, and gives you live Prometheus metrics, per-model thinking budgets, vision detection and a full configuration UI — all without leaving the pi prompt.
 
 ---
 
 ## Supported Servers
 
-Every endpoint llama-infra talks to runs llama.cpp, a direct variant, or an OpenAI-compatible server (vLLM-family, halogen or gufo):
+Every endpoint llama-infra talks to runs llama.cpp, a direct variant, or an OpenAI-compatible server (vLLM-family, halogen, gufo or basalt):
 
 | Server | Detection | Notes |
 |--------|-----------|-------|
@@ -19,6 +19,7 @@ Every endpoint llama-infra talks to runs llama.cpp, a direct variant, or an Open
 | **LM Studio** | `GET /v1/models` + optional `/api/v1/models` metadata | Local OpenAI-compatible server backed by llama.cpp; default port `1234` |
 | **vLLM / SGLang / TGI** | `owned_by: "vllm"` in `GET /v1/models` | OpenAI-compatible runners; context from `max_model_len`; **no** `/props`, **no** `/slots`; thinking via `thinking_token_budget` |
 | **gufo** | `owned_by: "gufo"` in `GET /v1/models` | llama.cpp fork with its own runtime; context from `context_length`, drafter from `/slots[].speculative`; `/props` is a placeholder (**400** without `?model=`), so no GGUF metadata and no LM Studio catalog probes; thinking on/off via `chat_template_kwargs.enable_thinking` (see [gufo](#gufo)) |
+| **basalt** | `owned_by: "basalt"` in `GET /v1/models`, or `build_info: "basalt <version>"` in `/props` | Blackwell inference engine (OpenAI + Anthropic APIs); router over configured presets (`status` per row), context from `meta.n_ctx` / `context_length`, vision from `architecture.input_modalities`, KV type from the `basalt` card, thinking on/off via `chat_template_kwargs.enable_thinking`, metrics in the `basalt_` namespace (see [basalt](#basalt)) |
 | **halogen** | `owned_by: "halogen"` in `GET /v1/models` with **no** `/props` | OpenAI-compatible engine; context **and vision** read from `GET /health` (`slot_ctx` / `context`, `vision.enabled`); thinking on/off via `chat_template_kwargs.enable_thinking`; metrics served in the `llamacpp:` namespace (see [halogen](#halogen)) |
 
 Anything else (Ollama, cloud APIs…) is out of scope — use pi's built-in providers for those.
@@ -41,6 +42,7 @@ Anything else (Ollama, cloud APIs…) is out of scope — use pi's built-in prov
 - **vLLM / SGLang / TGI support** — auto-detects `owned_by: "vllm"`, reads the context window from `max_model_len`, normalizes the `vllm:` metrics namespace, and uses vLLM's own `thinking_token_budget` field (see [vLLM / SGLang / TGI](#vllm--sglang--tgi))
 - **gufo support** — auto-detects `owned_by: "gufo"`, reads the context window from `context_length` and the 🚀 drafter from `/slots[].speculative`, keeps the llama.cpp thinking contract (`thinking_budget_tokens` + `chat_template_kwargs.enable_thinking`), keeps prompt warmup on (`cache_prompt` reuse verified), skips the `/props` and LM Studio probes gufo cannot answer, and reads gufo's `llamacpp:`-namespace metrics for the speed footer and 🎯 spec-accept rate (see [gufo](#gufo))
 - **halogen support** — auto-detects `owned_by: "halogen"` and reads **both** the real context window (`/health` `slot_ctx` / `context`) and the vision capability (`/health.vision.enabled`), with an 8 s probe floor and a sticky per-machine context, so pi never compacts at the 32k fallback on a 262k model and vision-enabled models register with the 👁️ badge; thinking can be turned **off/on** through `chat_template_kwargs.enable_thinking` (see [halogen](#halogen))
+- **basalt support** — auto-detects `owned_by: "basalt"` (or `/props` `build_info: "basalt …"`), registers its router rows with the context from `meta.n_ctx` / `context_length`, vision from `architecture.input_modalities` and the KV type from the `basalt` card, keeps the llama.cpp thinking contract (`thinking_budget_tokens` + `chat_template_kwargs.enable_thinking`), and reads the `basalt_*` Prometheus namespace for the speed footer and 🎯 spec-accept rate (see [basalt](#basalt))
 - **ZINC workaround** — ZINC rejects non-empty model IDs; the payload hook rewrites the request and normalizes tool definitions automatically
 - **Vision detection** — scans `/proc` for local llama-server processes launched with `--mmproj` and marks those models as image-capable; also reads server-reported `modalities` / `input_modalities` and halogen's `/health.vision.enabled`
 - **Native configuration UI** — everything configurable through `/llama-infra config`; the discovery settings panel uses pi's own `/settings` component (`SettingsList`): one row per option with its value, a help line under the list explaining the highlighted option, Enter/Space to change, fuzzy search; no config file editing required
@@ -74,7 +76,7 @@ pi remove npm:pi-llama-infra
 
 > **Security:** pi packages run with full system access. Install only packages you trust and review the source.
 
-**Requirements:** a working pi installation and at least one supported server running somewhere accessible (localhost, LAN or Tailscale): a llama.cpp-family server, an OpenAI-compatible vLLM/SGLang/TGI endpoint, a halogen server, or a gufo server. LM Studio works when its local server is started (Developer tab or `lms server start`, usually on `http://localhost:1234/v1`).
+**Requirements:** a working pi installation and at least one supported server running somewhere accessible (localhost, LAN or Tailscale): a llama.cpp-family server, an OpenAI-compatible vLLM/SGLang/TGI endpoint, a halogen server, a gufo server or a basalt server. LM Studio works when its local server is started (Developer tab or `lms server start`, usually on `http://localhost:1234/v1`).
 
 ## Quick Start
 
@@ -316,6 +318,38 @@ gufo models are registered with pi's `qwen-chat-template` thinking format, so pi
 - `/health` is only `{"status":"ok"}` (no context, no vision), so there is nothing to graft from it the way halogen needs.
 - `♻️` prefix-cache hit rate never renders: gufo's `/metrics` has no `prefix_cache_hits_total` / `prefix_cache_queries_total`, only the token counter `prompt_tokens_cached_total`, which is not a ratio.
 - Per-token thinking budgets are advertised but unenforced by the builds tested so far, in **both** spellings, so the budget knob is a no-op on gufo; **off** is the control that works.
+
+## basalt
+
+[basalt](https://github.com/jesdga95/basalt) is a local inference engine for Blackwell GPUs that speaks the OpenAI and Anthropic APIs and serves a router over the models in its `basalt_config.json`. It identifies itself per model and per server, so it gets its own server kind:
+
+```json
+# GET /v1/models → data[]
+{ "id": "example-flash-next", "owned_by": "basalt", "source": "preset",
+  "status": {"value": "loaded"}, "asleep": false,
+  "meta": {"n_ctx": 262144}, "context_length": 262144,
+  "architecture": {"input_modalities": ["text", "image", "video"]},
+  "reasoning": {"supported_efforts": ["none", "low", "high", "xhigh"], "default_effort": "high"},
+  "basalt": {"gpus": 1, "gpu_ids": [0], "kv": "int8", "slots": 1, "video": true} }
+```
+
+**Detection** — a model with `owned_by: "basalt"`, or a `/props` carrying `build_info: "basalt <version>"` (or its `basalt` block), is picked up automatically. basalt always publishes a `status` per model (like a llama.cpp router), so the endpoint is scanned in router mode: a row with `status.value: "unloaded"` stays hidden unless `settings.includeUnloadedRouterModels` is on.
+
+**Context and vision** — the context window comes from `meta.n_ctx` / `context_length` of each model row (no `/health` probe and no 32,768 fallback), and vision from `architecture.input_modalities` containing `"image"` (basalt publishes it per model). `modelOptions[id].vision` still overrides.
+
+**KV type** — basalt's `/props` has no `cache_type_k`/`cache_type_v`; the engine's `--kv` value arrives in the model row's `basalt.kv` card, which llama-infra surfaces as the 🧠 KV badge.
+
+**Thinking** — basalt accepts llama.cpp's `thinking_budget_tokens` (its own spelling is `reasoning_budget_tokens`, plus Anthropic's `thinking.budget_tokens`), and turns thinking **off** from any of `chat_template_kwargs.enable_thinking: false`, a `reasoning_effort` of `"none"`, `reasoning_budget: 0` or `reasoning: {enabled: false}`. basalt models are therefore registered with pi's `qwen-chat-template` thinking format and `thinking_budget_tokens`, exactly like llama.cpp and gufo; `modelOptions[id].thinkingBudgetField` still overrides the field name (or disables it).
+
+**Metrics** — basalt names every Prometheus metric `basalt_*` (`basalt_prompt_tokens_total`, `basalt_generation_tokens_total`, `basalt_requests_running`, `basalt_decode_tokens_per_second`, `basalt_prefill_tokens_per_second`, `basalt_draft_tokens_total` / `_accepted_total`, `basalt_prefix_cache_hit_tokens_total` / `_query_tokens_total`). llama-infra strips the namespace, so the ⚡ prefill / 🔥 generation footer, the 🎯 spec-accept rate and the ♻️ prefix-cache hit rate all work. A `/metrics` served as JSON (`totals.prompt` / `totals.written`, `live.slots.active`, `live.tok_s`) is recognized too.
+
+**Prompt warmup** — basalt keeps a prompt prefix cache of its own and accepts unknown request fields (its schemas are `additionalProperties: true`), so warmup stays enabled and the cached system prompt is reused without a flag.
+
+**Known limitations**
+
+- basalt publishes no `max_tokens` on `/v1/models`, so the registered `maxTokens` is llama-infra's cap (`min(context_length, settings.maxOutputTokens)`, 32,768 by default); a server-reported `max_tokens` would be honoured automatically.
+- The drafter (MTP / DSpark / DFlash) is not exposed over HTTP by basalt; set it per model with `modelOptions[id].drafter` if you want the 🚀 badge.
+- basalt serves one model per loaded service and swaps on demand; the model that is not loaded is a 💤 row, and its `/props` is fetched only after it loads.
 
 ## Commands
 
@@ -635,7 +669,7 @@ Zero external npm dependencies (only pi's bundled `@earendil-works/pi-coding-age
 
 Subsystems:
 
-- **Discovery engine** — multi-server probing with timeouts, retry budgets, and per-server kind detection (llama.cpp, gufo, ZINC, DwarfStar, lucebox, LM Studio, vLLM, halogen)
+- **Discovery engine** — multi-server probing with timeouts, retry budgets, and per-server kind detection (llama.cpp, gufo, basalt, ZINC, DwarfStar, lucebox, LM Studio, vLLM, halogen)
 - **Router support** — single-model and multi-model llama.cpp modes with per-model status, args parsing and metadata extraction
 - **Speed & metrics subsystem** — client-side speed measurement (uncached-prefill throughput or TTFT + whole-request generation rate, with a learned chars→tokens ratio), throttled footer status updates, and server `/metrics` polling that supplements the footer while the client is idle
 - **Thinking budgets** — per-model per-level configuration with automatic `reasoning` registration

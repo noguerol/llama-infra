@@ -501,6 +501,12 @@ function isGufoModelList(models: LlamaCppModel[]): boolean {
 	return models.some((m) => String(m.owned_by ?? "").toLowerCase() === "gufo");
 }
 
+/** basalt (https://github.com/jesdga95/basalt) names itself per model
+ *  (`owned_by: "basalt"`) and in /props (`build_info: "basalt <version>"`). */
+function isBasaltModelList(models: LlamaCppModel[]): boolean {
+	return models.some((m) => String(m.owned_by ?? "").toLowerCase() === "basalt");
+}
+
 export async function detectServerKind(
 	_baseUrl: string,
 	models: LlamaCppModel[],
@@ -510,12 +516,16 @@ export async function detectServerKind(
 	const serverName = String(props?.server?.name ?? props?.build_info ?? "").toLowerCase();
 	if (serverName.startsWith("luce")) return "lucebox";
 	if (serverName.startsWith("dwarf") || serverName.startsWith("ds4")) return "dwarfstar";
+	if (serverName.startsWith("basalt") || props?.basalt !== undefined) return "basalt";
 	if (models.length > 0 && models[0].owned_by === "zinc") return "zinc";
 	if (models.some((m) => String(m.owned_by ?? "").toLowerCase().includes("lmstudio"))) return "lmstudio";
 	if (lmStudioCatalog && lmStudioCatalog.length > 0) return "lmstudio";
 	if (models.some((m) => m.lmStudio)) return "lmstudio";
 	// vLLM exposes owned_by:"vllm" + max_model_len (no /props, no meta.n_ctx).
 	if (models.some((m) => String(m.owned_by ?? "").toLowerCase() === "vllm")) return "vllm";
+	// basalt exposes owned_by:"basalt" + meta.n_ctx/context_length, and its
+	// /props is "build_info": "basalt <version>" (checked above).
+	if (isBasaltModelList(models)) return "basalt";
 	// gufo exposes owned_by:"gufo" + context_length (its /props is a placeholder).
 	if (isGufoModelList(models)) return "gufo";
 	if (models.length > 0) return "llamacpp";
@@ -625,6 +635,15 @@ export function buildModelMetadata(
 		meta.cacheK = argsInfo?.cacheK ?? local?.cacheK ?? props?.cache_type_k?.toLowerCase();
 		meta.cacheV = argsInfo?.cacheV ?? local?.cacheV ?? props?.cache_type_v?.toLowerCase();
 	}
+	// basalt publishes neither /props cache types nor GGUF flags: the KV type is
+	// the `kv` field of the model row's `basalt` card (the engine's --kv value).
+	if (kind === "basalt") {
+		const kv = typeof entry.basalt?.kv === "string" ? entry.basalt.kv.toLowerCase() : undefined;
+		if (kv) {
+			meta.cacheK = kv;
+			meta.cacheV = kv;
+		}
+	}
 
 	// Router / LM Studio load status.
 	if (entry.status?.value) meta.routerStatus = entry.status.value;
@@ -675,10 +694,12 @@ export async function fetchModelsFromEndpoint(
 
 		let props = await fetchServerProps(baseUrl, settings.discoveryTimeoutMs, srv.apiKey);
 		// gufo answers /props with a placeholder and is never LM Studio, so the two
-		// catalog probes below would only ever return 404.
+		// catalog probes below would only ever return 404. basalt is never LM Studio
+		// either: its /props (when it answers) already rules the probes out.
 		const gufo = isGufoModelList(models);
+		const basalt = isBasaltModelList(models);
 		const lmStudioCatalog =
-			props || gufo ? undefined : await fetchLmStudioCatalog(baseUrl, settings.discoveryTimeoutMs, srv.apiKey);
+			props || gufo || basalt ? undefined : await fetchLmStudioCatalog(baseUrl, settings.discoveryTimeoutMs, srv.apiKey);
 		if (lmStudioCatalog) models = enrichWithLmStudioCatalog(models, lmStudioCatalog);
 		const isRouterShape = models.some((m) => m.path !== undefined || m.status !== undefined);
 		const routerProps = props?.role === "router";

@@ -33,7 +33,9 @@ function isPrometheusFormat(text: string): boolean {
 
 function parsePrometheusMetrics(text: string): Map<string, number> {
 	const metrics = new Map<string, number>();
-	const strip = (name: string) => name.replace(/^(?:llamacpp|vllm):/, "");
+	// llama.cpp/gufo/halogen expose `llamacpp:foo`, vLLM `vllm:foo`; basalt names
+	// every metric `basalt_foo` (Prometheus convention, see serve/prometheus.py).
+	const strip = (name: string) => name.replace(/^(?:llamacpp|vllm):/, "").replace(/^basalt_/, "");
 	for (const line of text.split("\n")) {
 		const trimmed = line.trim();
 		if (!trimmed || trimmed.startsWith("#")) continue;
@@ -85,30 +87,40 @@ function toServerState(
 	deltaSec: number,
 	prev: { raw: Map<string, number> } | undefined,
 ): ServerMetricsState {
-	const promptNow = counterValue(raw, ["prompt_tokens_total"]);
-	const genNow = counterValue(raw, ["predicted_tokens_total", "tokens_predicted_total", "generation_tokens_total"]);
+	const promptNow = counterValue(raw, ["prompt_tokens_total", "totals.prompt"]);
+	const genNow = counterValue(raw, ["predicted_tokens_total", "tokens_predicted_total", "generation_tokens_total", "totals.written"]);
 	let promptTps: number | undefined;
 	let genTps: number | undefined;
 	if (prev && deltaSec > 0) {
-		const promptPrev = counterValue(prev.raw, ["prompt_tokens_total"]);
-		const genPrev = counterValue(prev.raw, ["predicted_tokens_total", "tokens_predicted_total", "generation_tokens_total"]);
+		const promptPrev = counterValue(prev.raw, ["prompt_tokens_total", "totals.prompt"]);
+		const genPrev = counterValue(prev.raw, ["predicted_tokens_total", "tokens_predicted_total", "generation_tokens_total", "totals.written"]);
 		if (promptNow !== undefined && promptPrev !== undefined && promptNow > promptPrev)
 			promptTps = (promptNow - promptPrev) / deltaSec;
 		if (genNow !== undefined && genPrev !== undefined && genNow > genPrev)
 			genTps = (genNow - genPrev) / deltaSec;
 	}
-	// Fallback: server-provided average-rate gauges.
-	if (promptTps === undefined) promptTps = raw.get("prompt_tokens_seconds");
-	if (genTps === undefined) genTps = raw.get("predicted_tokens_seconds") ?? raw.get("tokens_predicted_seconds");
-	const processing = Math.round(raw.get("requests_processing") ?? counterValue(raw, ["num_requests_running"]) ?? 0);
+	// Fallback: server-provided average-rate gauges. `totals.prompt`/`totals.written`
+	// and `live.*` are what basalt's JSON /metrics flattens to when a client asks
+	// for JSON instead of the Prometheus text.
+	if (promptTps === undefined)
+		promptTps = raw.get("prompt_tokens_seconds") ?? raw.get("prefill_tokens_per_second");
+	if (genTps === undefined)
+		genTps =
+			raw.get("predicted_tokens_seconds") ?? raw.get("tokens_predicted_seconds") ?? raw.get("decode_tokens_per_second") ?? raw.get("live.tok_s");
+	const processing = Math.round(
+		raw.get("requests_processing") ?? counterValue(raw, ["requests_running", "num_requests_running", "live.slots.active"]) ?? 0,
+	);
 	// vLLM-only extras: speculative-decoding acceptance and prefix-cache hit ratio.
-	// Both are lifetime counters, so their ratio is a running average.
-	const specAccepted = raw.get("spec_decode_num_accepted_tokens_total");
-	const specDraft = raw.get("spec_decode_num_draft_tokens_total");
+	// Both are lifetime counters, so their ratio is a running average. basalt
+	// spells them `draft_tokens_(accepted_)total` and
+	// `prefix_cache_(hit|query)_tokens_total`.
+	const specAccepted =
+		raw.get("spec_decode_num_accepted_tokens_total") ?? raw.get("draft_tokens_accepted_total");
+	const specDraft = raw.get("spec_decode_num_draft_tokens_total") ?? raw.get("draft_tokens_total");
 	const specAcceptRate =
 		specAccepted !== undefined && specDraft !== undefined && specDraft > 0 ? specAccepted / specDraft : undefined;
-	const prefixHits = raw.get("prefix_cache_hits_total");
-	const prefixQueries = raw.get("prefix_cache_queries_total");
+	const prefixHits = raw.get("prefix_cache_hits_total") ?? raw.get("prefix_cache_hit_tokens_total");
+	const prefixQueries = raw.get("prefix_cache_queries_total") ?? raw.get("prefix_cache_query_tokens_total");
 	const prefixCacheHitRate =
 		prefixHits !== undefined && prefixQueries !== undefined && prefixQueries > 0 ? prefixHits / prefixQueries : undefined;
 	return {

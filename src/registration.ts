@@ -157,8 +157,10 @@ function toPiModel(
 		model.context_window ?? model.context_length ?? 32768;
 
 	// gufo is a llama.cpp fork: reasoning output arrives as `reasoning_content` and
-	// the chat template drives thinking, exactly like llama.cpp.
-	const isLlamaFamily = kind === "llamacpp" || kind === "gufo";
+	// the chat template drives thinking, exactly like llama.cpp. basalt is the same
+	// shape: it reads chat_template_kwargs and publishes its effort tiers as
+	// `reasoning.supported_efforts` on /v1/models.
+	const isLlamaFamily = kind === "llamacpp" || kind === "gufo" || kind === "basalt";
 
 	return {
 		...common,

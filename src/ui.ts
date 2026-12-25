@@ -89,6 +89,7 @@ type ServerKindLike = ServerKind | "auto" | "unknown";
 const KIND_META: Record<ServerKindLike, { icon: string; label: string }> = {
 	llamacpp: { icon: "🦙", label: "llama.cpp" },
 	gufo: { icon: "🦉", label: "gufo" },
+	basalt: { icon: "🪨", label: "basalt" },
 	zinc: { icon: "⚡", label: "ZINC" },
 	lucebox: { icon: "💡", label: "lucebox" },
 	dwarfstar: { icon: "🕵️", label: "ds4" },

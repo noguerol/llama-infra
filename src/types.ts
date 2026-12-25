@@ -166,6 +166,19 @@ export interface LlamaCppModel {
 		output_modalities?: string[];
 	};
 	lmStudio?: LmStudioModelInfo;
+	/** basalt router: `{ gpus, gpu_ids, kv, slots, video }` card facts. */
+	basalt?: {
+		gpus?: number;
+		gpu_ids?: number[];
+		/** The engine's `--kv` type (e.g. "int8"), when set. */
+		kv?: string | null;
+		slots?: number | null;
+		video?: boolean;
+	};
+	/** basalt: `{ supported_efforts, default_effort }` on /v1/models. */
+	reasoning?: { supported_efforts?: string[]; default_effort?: string } | boolean;
+	/** basalt: the model is asleep (wake it with POST /wake). */
+	asleep?: boolean;
 	meta?: LlamaCppMeta;
 	context_window?: number;
 	context_length?: number;
@@ -199,6 +212,8 @@ export interface ServerProps {
 	draft_path?: string | null;
 	cache_type_k?: string;
 	cache_type_v?: string;
+	/** basalt: `{ version, capabilities }` on /props. */
+	basalt?: { version?: string | null; capabilities?: string[] };
 }
 
 /**
@@ -208,7 +223,15 @@ export interface ServerProps {
  * needs its own kind instead of falling into the llama.cpp branch (no /props,
  * no GGUF cache types, no LM Studio catalog probes).
  */
-export type ServerKind = "llamacpp" | "gufo" | "zinc" | "lucebox" | "dwarfstar" | "lmstudio" | "vllm";
+/**
+ * `basalt` is a Blackwell inference engine (https://github.com/jesdga95/basalt)
+ * that speaks the OpenAI and Anthropic APIs. It identifies itself per model
+ * (`owned_by: "basalt"`) and in /props (`build_info: "basalt <version>"`), is
+ * a router over configured presets (every row carries `status`), publishes its
+ * context as `meta.n_ctx` + `context_length`, its modalities as
+ * `architecture.input_modalities` and its KV type in the `basalt.kv` card.
+ */
+export type ServerKind = "llamacpp" | "gufo" | "basalt" | "zinc" | "lucebox" | "dwarfstar" | "lmstudio" | "vllm";
 export type ServerMode = "single" | "router" | "unknown";
 
 export interface ModelMetadata {
