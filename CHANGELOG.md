@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-26
+
 ### Added
 
 - **IPv6-only hosts and IPv6 literals are reachable again.** Both HTTP clients (discovery in `src/scan.ts` and the prompt warmup) pinned the DNS family to `4`, so a host with only an AAAA record — an IPv6-addressed tailnet, an IPv6-only container — failed with `getaddrinfo ENOTFOUND`, and an IPv6 literal in `host` produced an invalid URL (`http://fd00::1:8080/v1`). Requests are now dual-stack (`family: 0`, which also falls back between stacks) and `serverBaseUrl()` brackets IPv6 literals (`http://[fd00::1]:8080/v1`), with the reverse `http.request` strips ([#4](https://github.com/noguerol/llama-infra/issues/4)). Reported by @khumarahn; covered by `test/transport.test.ts`, which binds a real server to `::1` and scans it end to end. The deployment shape that surfaced it — a model on an AAAA-only machine whose `/props` answers with an error body, seen by the local scan but missing from pi's `/model` list — is pinned by a new case in `test/registration.test.ts`: scan plus registration over `::1`, context from `context_length`, vision from `architecture.input_modalities`.
