@@ -101,6 +101,14 @@ export interface SettingsConfig {
 	 *  the highest-priority online server (see `ServerConfig.priority`); models
 	 *  from other providers are never touched. */
 	autoSelectModel: boolean;
+	/** Share of the context window shaved off before advertising it to pi
+	 *  (default: 0 = the engine's number verbatim). pi accounts for the trailing
+	 *  messages with `chars/4`, so it can believe a session fits while the real
+	 *  prompt is already over the window; advertising `ctx * (1 - ratio)` moves
+	 *  pi's compaction threshold earlier and absorbs that error. 0.04 is a
+	 *  reasonable value (10.5k tokens on a 262144 window). Capped at 0.5 and at
+	 *  least 1024 tokens when non-zero (see `advertisedContextWindow()`). */
+	contextMarginRatio: number;
 }
 
 export interface InfraConfig {

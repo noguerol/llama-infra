@@ -81,6 +81,33 @@ check("an exact count is not a lower bound", sg?.lowerBound === false, String(sg
 const commas = parseContextOverflow("maximum context length is 262,144 tokens; prompt tokens: 250,000");
 check("parses thousands separators", commas?.inputTokens === 250_000 && commas.contextWindow === 262_144, JSON.stringify(commas));
 
+// ── basalt: counts in parentheses, exact prompt (requests are never truncated) ──
+// The 2026-12 incident: window 262144, prompt 231858, max_tokens 30541. The
+// body words it differently from vLLM/SGLang, so the retry never fired and the
+// user saw the 400 even though 26190 output tokens would have fit.
+const basaltError =
+	'400: {"type":"invalid_request_error","message":"request exceeds the context window: prompt (231858 tokens) + max tokens (30541) exceeds the context (262144); requests are never truncated. Send a smaller max_tokens (at most 30278 here), or start the server with --fit-max-tokens (or set \\"fit-max-tokens\\": true in the \\"engine\\" section of the --config file) to shorten it to the room left"}';
+const bs = parseContextOverflow(basaltError);
+check("basalt: parses 'prompt (N tokens)'", bs?.inputTokens === 231_858, String(bs?.inputTokens));
+check("basalt: parses 'exceeds the context (N)'", bs?.contextWindow === 262_144, String(bs?.contextWindow));
+check("basalt: an exact prompt count is not a lower bound", bs?.lowerBound === false, String(bs?.lowerBound));
+const bsCap = overflowRetryMaxTokens(basaltError, 262_144, 30_541);
+check(
+	"basalt: retry cap fits the window basalt reported",
+	bsCap !== undefined && 231_858 + bsCap + OVERFLOW_SAFETY_TOKENS <= 262_144,
+	String(bsCap),
+);
+check(
+	"basalt: retry cap is under the server's own 'at most 30278 here'",
+	bsCap !== undefined && bsCap <= 30_278,
+	String(bsCap),
+);
+check(
+	"basalt: retry cap equals the exact room minus the flat reserve",
+	bsCap === 262_144 - 231_858 - OVERFLOW_SAFETY_TOKENS,
+	String(bsCap),
+);
+
 // Missing window in the body → fall back to the registered model window.
 const noWindow = overflowRetryMaxTokens("prompt is too long: 6000 input tokens", 16_384, 8192);
 check(
@@ -135,6 +162,7 @@ void (async () => {
 
 	await endToEndOverflowRetry();
 	await endToEndRepeatedOverflowRetry();
+	await endToEndBasaltOverflowRetry();
 
 	if (failures > 0) {
 		console.error(`context-overflow tests failed: ${failures}`);
@@ -251,6 +279,109 @@ async function endToEndOverflowRetry(): Promise<void> {
 			"e2e: the retry keeps model and messages intact",
 			seen[1]?.model === "qwen" && Array.isArray(seen[1]?.messages),
 			JSON.stringify(seen[1] ?? {}).slice(0, 200),
+		);
+	} finally {
+		server.close();
+	}
+}
+
+// ── End-to-end: a basalt 400 (counts in parentheses) is retried and succeeds ──
+async function endToEndBasaltOverflowRetry(): Promise<void> {
+	const ctx = 262_144;
+	const promptTokens = 231_858;
+	const seen: Array<Record<string, any>> = [];
+	const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+		let raw = "";
+		req.on("data", (piece) => (raw += piece));
+		req.on("end", () => {
+			let body: Record<string, any> = {};
+			try {
+				body = JSON.parse(raw || "{}");
+			} catch {
+				// ignore
+			}
+			seen.push(body);
+			if (seen.length === 1) {
+				res.writeHead(400, { "content-type": "application/json" });
+				res.end(
+					JSON.stringify({
+						error: {
+							type: "invalid_request_error",
+							message: `request exceeds the context window: prompt (${promptTokens} tokens) + max tokens (${body.max_tokens}) exceeds the context (${ctx}); requests are never truncated. Send a smaller max_tokens (at most ${ctx - promptTokens - 8} here), or start the server with --fit-max-tokens`,
+						},
+					}),
+				);
+				return;
+			}
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+			const chunk = (delta: unknown, finish: string | null) =>
+				`data: ${JSON.stringify({
+					id: "chatcmpl-test",
+					object: "chat.completion.chunk",
+					created: 1,
+					model: "qwen",
+					choices: [{ index: 0, delta, finish_reason: finish }],
+				})}\n\n`;
+			res.write(chunk({ role: "assistant", content: "recortado" }, null));
+			res.write(chunk({}, "stop"));
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = (server.address() as { port: number }).port;
+
+	try {
+		const modelId = `qwen (127.0.0.1:${port})`;
+		const config: InfraConfig = { servers: [], settings: { ...DEFAULT_SETTINGS }, modelOptions: {} };
+		setActiveConfig(config);
+		shared.serverModelIds.clear();
+		shared.compactModelIds.clear();
+		shared.modelBaseUrls.clear();
+		shared.endpointKinds.clear();
+		shared.serverModelIds.set(modelId, "qwen");
+		shared.compactModelIds.set("qwen", modelId);
+		shared.modelBaseUrls.set(modelId, `http://127.0.0.1:${port}/v1`);
+
+		const model: any = {
+			id: modelId,
+			name: "qwen",
+			api: "openai-completions",
+			provider: "llama-infra",
+			baseUrl: `http://127.0.0.1:${port}/v1`,
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: ctx,
+			maxTokens: 30_541,
+			compat: { maxTokensField: "max_tokens", supportsUsageInStreaming: true, supportsStrictMode: false },
+		};
+		shared.lastModels = [model];
+
+		const events: any[] = [];
+		const stream = createLongTimeoutOpenAICompletionsStream(
+			model,
+			{ messages: [{ role: "user", content: "hola" }] },
+			{ apiKey: "no-auth", maxTokens: 32_768 },
+		);
+		for await (const event of stream) events.push(event);
+		await stream.result();
+
+		check(
+			"basalt e2e: the turn completes despite the overflow 400",
+			events.filter((e) => e?.type === "error").length === 0,
+			JSON.stringify(events.filter((e) => e?.type === "error")).slice(0, 300),
+		);
+		check(
+			"basalt e2e: the answer is streamed after the retry",
+			events.some((e) => e?.type === "text_delta" && e.delta === "recortado"),
+			JSON.stringify(events.map((e) => e.type)),
+		);
+		check("basalt e2e: exactly two requests were sent", seen.length === 2, String(seen.length));
+		check(
+			"basalt e2e: the retry asks for a max_tokens the server allows",
+			seen[1]?.max_tokens === ctx - promptTokens - OVERFLOW_SAFETY_TOKENS && seen[1]?.max_tokens <= ctx - promptTokens - 8,
+			String(seen[1]?.max_tokens),
 		);
 	} finally {
 		server.close();

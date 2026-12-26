@@ -111,10 +111,17 @@ check(
 	incidentNext !== undefined && incidentNext < 8192,
 	String(incidentNext),
 );
+// This payload sits inside the safety reserve itself (est 71686 + 12% = 80288
+// > 80000): no positive output can be guaranteed to fit, so the clamp drops to
+// the 1-token floor instead of inventing room. The turn then ends on a length
+// stop (pi's own recoverable-length path compacts and retries), and if the
+// engine does answer 400 the overflow retry sizes the next attempt from the
+// prompt it counted. Both are preferable to sending a max_tokens nobody can
+// honour.
 check(
-	"incident: est + next + reserve <= 80000",
-	incidentNext !== undefined && incidentEstimate + incidentNext + requestReserveTokens(incidentEstimate) <= incidentCtx,
-	`est=${incidentEstimate} next=${incidentNext}`,
+	"incident: estimated prompt inside the reserve → 1-token floor",
+	incidentNext === 1,
+	`est=${incidentEstimate} next=${incidentNext} reserve=${requestReserveTokens(incidentEstimate)}`,
 );
 
 // The reserve must scale with the prompt: a fixed 4096 was consumed whole by the

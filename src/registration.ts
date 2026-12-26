@@ -24,7 +24,7 @@ import type {
 	ScanResult,
 } from "./types.ts";
 import { cleanModelName, lmStudioContextLength } from "./scan.ts";
-import { createLongTimeoutOpenAICompletionsStream } from "./runtime.ts";
+import { createLongTimeoutOpenAICompletionsStream, advertisedContextWindow } from "./runtime.ts";
 
 /** Compact badge string appended to display names when enabled. */
 function badgeSuffix(
@@ -215,6 +215,21 @@ export function buildAndRegisterProvider(
 			const modelMeta = ep.meta.get(rawId) ?? {};
 			const pm = toPiModel(model, ep, srv, settings, modelMeta);
 			const hostPort = `${idSafeHost(srv.host)}:${ep.port}`;
+
+			// Context safety margin for pi's compaction threshold (settings.
+			// contextMarginRatio, 0 = off): pi estimates the messages appended after
+			// the last response at chars/4 and can believe the session still fits
+			// while the next real prompt is already over the window. Advertising a
+			// slightly smaller window makes pi compact earlier; the output cap is
+			// bounded by the advertised window so it can never exceed it.
+			const marginRatio = settings.contextMarginRatio;
+			if (typeof marginRatio === "number" && Number.isFinite(marginRatio) && marginRatio > 0) {
+				const advertised = advertisedContextWindow(pm.contextWindow, marginRatio);
+				if (advertised < pm.contextWindow) {
+					pm.contextWindow = advertised;
+					if (typeof pm.maxTokens === "number" && pm.maxTokens > advertised) pm.maxTokens = advertised;
+				}
+			}
 
 			// Per-model output cap override (modelOptions[id].maxTokens): wins over
 			// both the server-reported max_tokens and settings.maxOutputTokens, and

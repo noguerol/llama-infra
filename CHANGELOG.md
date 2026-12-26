@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A strict engine's context-overflow 400 is recognised in basalt's wording too.** `parseContextOverflow()` only understood vLLM/SGLang phrasing (`your prompt contains at least N input tokens`), so a `request exceeds the context window: prompt (231858 tokens) + max tokens (30541) exceeds the context (262144)` refusal was surfaced to the user instead of being retried: the prompt count sits in parentheses and the window is given as `exceeds the context (N)`. Both shapes are parsed now (basalt never truncates, so its count is exact and not treated as a lower bound), and an end-to-end case with a fake server answering that body pins the retry: prompt 231858 + `max_tokens` 30541 becomes `max_tokens` 26190 and the turn completes. Covered by `test/context-overflow.test.ts`.
+- **The clamp's safety reserve clears the worst measured estimator bias (10% → 12%).** A second real turn counted 231858 prompt tokens where `estimatePromptTokens()` said 210548 (+10.1%): tab-separated tool output tokenizes at ~2.2 chars/token, so the old 10% reserve was consumed whole and the request missed the window by 255 tokens. `PROMPT_SAFETY_RATIO` is now `0.12` (the request asks for 26190 instead of 30541 in that same turn). When the estimated prompt plus the reserve no longer fits at all, the clamp returns the 1-token floor and leaves recovery to pi's length-stop handling or to the overflow retry, instead of pretending a `max_tokens` fits. Covered by `test/request-clamp.test.ts`.
+
+### Added
+
+- **`settings.contextMarginRatio` (default `0`, off) — a context margin for pi's own compaction threshold.** pi estimates the messages appended after the last response at `chars/4`; a 24794-char tab-separated tool result was counted as 6199 tokens when the engine tokenized it as 11545 (2.15 chars/token), so pi believed 225442 of a 262144 window were in use (below its 229376 compaction threshold) while the next request really carried 230788 prompt tokens — the turn died on a 400 and the session never compacted. A non-zero ratio shaves the window advertised to pi (`advertisedContextWindow()` in `src/runtime.ts`: 4% of 262144 = 10486 tokens, never less than 1024 when enabled, capped at half the window), which moves pi's threshold earlier by exactly the amount of that mis-estimate; the output cap is bounded by the advertised window. `0` keeps the engine's number verbatim, so nothing changes until it is set. Covered by `test/context-margin.test.ts`.
+
 ## [1.10.0] - 2026-12-26
 
 ### Added

@@ -55,6 +55,7 @@ export const DEFAULT_SETTINGS: SettingsConfig = {
 	currency: "eur",
 	costTracking: true,
 	autoSelectModel: true,
+	contextMarginRatio: 0,
 };
 
 export const DEFAULT_SERVERS: ServerConfig[] = [

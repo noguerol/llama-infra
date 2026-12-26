@@ -146,8 +146,14 @@ export const REQUEST_SAFETY_TOKENS = 4096;
  * consumed exactly and the request left as `prompt + max_tokens = context + 1`
  * — the very HTTP 400 this clamp exists to prevent. Reserving a share of the
  * prompt makes the headroom grow with the quantity being mis-measured, instead
- * of a fixed budget that one long tool-heavy prompt can eat whole. */
-export const PROMPT_SAFETY_RATIO = 0.1;
+ * of a fixed budget that one long tool-heavy prompt can eat whole.
+ *
+ * 0.12, not 0.10: a second real turn (basalt, 262144-token window) counted
+ * 231858 prompt tokens where the estimator said 210548 (+10.1%) — tab-separated
+ * rows tokenize far denser than prose (2.2 chars/token) — so a 10% reserve was
+ * consumed whole again and the request missed the window by 255 tokens. The
+ * ratio has to clear the observed worst bias with room to spare. */
+export const PROMPT_SAFETY_RATIO = 0.12;
 
 /** Headroom to reserve on top of an estimated prompt size: the flat floor, or
  *  `PROMPT_SAFETY_RATIO` of the estimate, whichever is larger. */
@@ -316,6 +322,14 @@ function toTokenCount(raw: string | undefined): number | undefined {
  *   input tokens, for a total of at least 200001 tokens. …
  *   (parameter=input_tokens, value=167233)
  *
+ * and basalt words the same refusal with the counts in parentheses and an
+ * exact (never truncated) prompt size:
+ *
+ *   request exceeds the context window: prompt (231858 tokens) + max tokens
+ *   (30541) exceeds the context (262144); requests are never truncated. Send a
+ *   smaller max_tokens (at most 30278 here), or start the server with
+ *   --fit-max-tokens …
+ *
  * Returns undefined for every other error, so unrelated 400s are never
  * retried with a modified payload.
  */
@@ -333,12 +347,14 @@ export function parseContextOverflow(errorText: unknown): ContextOverflowReport 
 	}
 	const inputMatch =
 		errorText.match(/([\d,]+)\s+input tokens/i) ??
+		errorText.match(/(?:prompt|input)\s*\(\s*([\d,]+)\s*tokens?\s*\)/i) ??
 		errorText.match(/(?:input_tokens|input tokens|prompt tokens)[^\d]{0,40}([\d,]+)/i) ??
 		errorText.match(/prompt (?:is )?(?:too long|contains)[^\d]{0,30}([\d,]+)/i);
 	const inputTokens = toTokenCount(inputMatch?.[1]);
 	if (inputTokens === undefined) return undefined;
 	const contextMatch =
 		errorText.match(/maximum context length is\s*([\d,]+)/i) ??
+		errorText.match(/(?:exceeds|beyond)\s+the\s+context\s*\(\s*([\d,]+)\s*\)/i) ??
 		errorText.match(/max(?:imum)?[_ -]?(?:model[_ -]?len|context(?:\s*(?:length|window))?)[^\d]{0,24}([\d,]+)/i) ??
 		errorText.match(/context (?:length|window) (?:of )?([\d,]+)/i) ??
 		errorText.match(/([\d,]+)\s+max[_ -]?model[_ -]?len/i);
@@ -455,6 +471,33 @@ export function clampMaxTokensToFit(
 	}
 	const next = Math.max(1, Math.min(current, available));
 	return next < current ? next : undefined;
+}
+
+/** Smallest margin ever shaved off the window advertised to pi (1k tokens). */
+export const CONTEXT_MARGIN_MIN_TOKENS = 1024;
+
+/**
+ * Context window to advertise to pi, shaved by a safety margin.
+ *
+ * pi's own context accounting (`estimateContextTokens` → `estimateTokens`,
+ * chars/4) only estimates the messages appended after the last response — and
+ * it under-estimates dense ones badly: a 24794-char tab-separated tool result
+ * was counted as 6199 tokens when the engine tokenized it as 11545 (2.15
+ * chars/token). pi therefore believed 225442 of a 262144 window were in use
+ * (below its 229376 compaction threshold) while the next request really carried
+ * 230788 prompt tokens, and the session failed without ever compacting. The
+ * error comes from the trailing messages, so `settings.contextMarginRatio`
+ * (default 0 = advertise the engine's number verbatim) shrinks the advertised
+ * window by that share — pi then compacts earlier, absorbing the mis-estimate.
+ *
+ * Returns `contextWindow` unchanged for a non-positive ratio or invalid input.
+ */
+export function advertisedContextWindow(contextWindow: number, marginRatio: number): number {
+	if (!Number.isFinite(contextWindow) || contextWindow <= 0) return contextWindow;
+	if (!Number.isFinite(marginRatio) || marginRatio <= 0) return contextWindow;
+	const ratio = Math.min(marginRatio, 0.5);
+	const margin = Math.max(CONTEXT_MARGIN_MIN_TOKENS, Math.ceil(contextWindow * ratio));
+	return Math.max(1, contextWindow - margin);
 }
 
 /**
