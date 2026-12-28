@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types test/runtime.test.ts
 
 import { DEFAULT_PROVIDER_TIMEOUT_MS } from "../src/core.ts";
-import { toServerRequestModel, withLocalRuntimeDefaults } from "../src/runtime.ts";
+import { restoreRegisteredResponseModel, toServerRequestModel, withLocalRuntimeDefaults } from "../src/runtime.ts";
 
 let failures = 0;
 
@@ -70,6 +70,24 @@ check(
 	"a model without an id is returned unchanged",
 	toServerRequestModel({} as { id?: string }, ids).id === undefined,
 );
+
+console.log("runtime: streamed assistant messages keep the registered model id");
+{
+	const raw = "Example-27B";
+	const registered = "Example-27B (gpu-host:8000)";
+	const partial = { role: "assistant", model: raw, responseModel: raw };
+	const start = restoreRegisteredResponseModel({ type: "start", partial }, raw, registered);
+	check("start partial uses the registered id", partial.model === registered, String(partial.model));
+	check("server response model stays raw", partial.responseModel === raw, String(partial.responseModel));
+	check("event is preserved", start.type === "start" && start.partial === partial);
+	const error = restoreRegisteredResponseModel({ type: "error", error: { model: raw } }, raw, registered);
+	check("error message uses the registered id", error.error.model === registered, String(error.error.model));
+	const unchanged = { type: "done", message: { model: raw } };
+	check(
+		"identical ids are left untouched",
+		restoreRegisteredResponseModel(unchanged, raw, raw).message.model === raw,
+	);
+}
 
 if (failures > 0) {
 	console.error(`runtime defaults tests failed: ${failures}`);
