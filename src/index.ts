@@ -830,7 +830,7 @@ export default function (pi: ExtensionAPI) {
 
 	// ── Command ───────────────────────────────────────────────────────────
 	pi.registerCommand("llama-infra", {
-		description: "🦙 llama-infra: scan, use <model>, status, config, metrics for llama.cpp/ZINC/ds4/lucebox/LM Studio/vLLM/halogen/gufo/basalt",
+		description: "🦙 llama-infra: scan, use <model>, status, config, metrics for llama.cpp/ZINC/ds4/lucebox/LM Studio/vLLM/halogen/gufo/basalt/Open-WebUI",
 		getArgumentCompletions: (prefix) => {
 			const raw = prefix ?? "";
 			// `use ` completes discovered model ids; ids contain spaces, so only the

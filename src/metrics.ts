@@ -152,6 +152,9 @@ export function createMetrics(deps: MetricsDeps) {
 	let currentBaseUrl: string | undefined;
 
 	async function discoverMetricsEndpoint(baseUrl: string): Promise<MetricsEndpointDiscovered | undefined> {
+		// Open-WebUI is a proxy: it serves no engine /metrics, and its SPA
+		// answers 200 HTML for unknown paths, so do not probe it.
+		if (shared.endpointKinds.get(baseUrl) === "openwebui") return undefined;
 		const rootUrl = baseUrl.replace(/\/v1\/?$/, "");
 		for (const path of METRICS_CANDIDATE_PATHS) {
 			const url = `${rootUrl}${path}`;

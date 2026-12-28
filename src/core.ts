@@ -31,6 +31,8 @@ export const THINKING_BUDGET_FIELD = "thinking_budget_tokens";
 /** vLLM's thinking-budget field (differs from llama.cpp's). */
 export const VLLM_THINKING_BUDGET_FIELD = "thinking_token_budget";
 export const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
+/** Built-in context-window fallback when neither model nor server reports one. */
+export const DEFAULT_CONTEXT_WINDOW = 32_768;
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 20 * 60 * 1000;
 /** Preference order for a server that does not set `priority`. */
 export const DEFAULT_SERVER_PRIORITY = 100;
@@ -109,6 +111,23 @@ export function normalizeSettings(raw: unknown): SettingsConfig {
 	return s;
 }
 
+/** Normalize a positive token count (number or numeric string); invalid values
+ *  return undefined. Used by Open-WebUI context fallback/override settings. */
+export function normalizeContextWindow(raw: unknown): number | undefined {
+	const n = typeof raw === "number" ? raw : parseFloat(String(raw ?? ""));
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
+/** Normalize an optional mount prefix: trim, one leading slash, no trailing
+ *  slash. Empty, `/`, non-strings and absolute URLs mean no prefix. */
+export function normalizeBasePath(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed === "/" || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return undefined;
+	const path = trimmed.replace(/^\/+|\/+$/g, "");
+	return path ? `/${path}` : undefined;
+}
+
 /** True if two servers would collide on the same (host, port) endpoint. */
 export function serversShareEndpoint(
 	a: Pick<import("./types.ts").ServerConfig, "host" | "ports">,
@@ -129,6 +148,15 @@ export function normalizeServer(s: Record<string, unknown>): import("./types.ts"
 		...(s.probeDs4 === true ? { probeDs4: true } : {}),
 		...(typeof s.apiKey === "string" && s.apiKey ? { apiKey: s.apiKey } : {}),
 		...(s.protocol === "https" ? { protocol: "https" as const } : s.protocol === "http" ? { protocol: "http" as const } : {}),
+		...(() => {
+			const p = normalizeBasePath(s.basePath);
+			return p ? { basePath: p } : {};
+		})(),
+		...(s.probeOpenWebUIContext === true ? { probeOpenWebUIContext: true } : {}),
+		...(() => {
+			const ctx = normalizeContextWindow(s.contextWindow);
+			return ctx ? { contextWindow: ctx } : {};
+		})(),
 		// Only meaningful for a TLS server, and opt-in: never persisted otherwise.
 		...(s.protocol === "https" && s.tlsInsecure === true ? { tlsInsecure: true } : {}),
 		...(() => {
@@ -155,6 +183,11 @@ function normalizeModelOptions(raw: unknown): Record<string, ModelOptions> {
 			const parsed = parseThinkingBudgetFieldOption(opts.thinkingBudgetField);
 			if (parsed === undefined) delete opts.thinkingBudgetField;
 			else opts.thinkingBudgetField = parsed;
+		}
+		if ("contextWindow" in opts) {
+			const ctx = normalizeContextWindow(opts.contextWindow);
+			if (ctx === undefined) delete opts.contextWindow;
+			else opts.contextWindow = ctx;
 		}
 		out[id] = opts;
 	}
@@ -554,13 +587,24 @@ export function stripThinkingBudgetFields(
 }
 
 /** Remove a per-model `maxTokens` override, preserving every other per-model
- *  option (thinkingBudgets / vision / drafter). The `modelOptions` entry itself
- *  is removed only when it becomes empty. Returns true when something changed. */
+ *  option (thinkingBudgets / vision / drafter / contextWindow). The
+ *  `modelOptions` entry itself is removed only when it becomes empty. */
 export function clearModelMaxTokens(modelId: string): boolean {
 	const config = shared.activeConfig;
 	const opts = config?.modelOptions?.[modelId];
 	if (!config || !opts || opts.maxTokens === undefined) return false;
 	delete opts.maxTokens;
+	if (Object.keys(opts).length === 0) delete config.modelOptions[modelId];
+	return true;
+}
+
+/** Remove an Open-WebUI per-model `contextWindow` override, preserving every
+ *  other option on the entry. Returns true when something changed. */
+export function clearModelContextWindow(modelId: string): boolean {
+	const config = shared.activeConfig;
+	const opts = config?.modelOptions?.[modelId];
+	if (!config || !opts || opts.contextWindow === undefined) return false;
+	delete opts.contextWindow;
 	if (Object.keys(opts).length === 0) delete config.modelOptions[modelId];
 	return true;
 }
@@ -598,10 +642,24 @@ export function serverLabel(srv: ServerConfig): string {
 	return srv.label?.trim() || srv.host;
 }
 
-/** Base URL for one endpoint of a server, honoring its protocol (default http). */
-export function serverBaseUrl(srv: Pick<ServerConfig, "host" | "protocol">, port: number): string {
-	// IPv6 literals need brackets inside a URL authority: http://[fd00::1]:8080/v1
-	return `${srv.protocol === "https" ? "https" : "http"}://${authorityHost(srv.host)}:${port}/v1`;
+/** Native API family: generic engines use `/v1`; Open-WebUI may use `/api/v1`
+ *  (0.14+) or `/v1` depending on build. */
+export type ServerApiFamily = "v1" | "api/v1";
+
+/** Root URL for one endpoint, honoring scheme, optional mount prefix and API family. */
+export function serverRootUrl(
+	srv: Pick<ServerConfig, "host" | "protocol" | "basePath">,
+	port: number,
+	apiFamily: ServerApiFamily = "v1",
+): string {
+	const prefix = normalizeBasePath(srv.basePath) ?? "";
+	return `${srv.protocol === "https" ? "https" : "http"}://${authorityHost(srv.host)}:${port}${prefix}/${apiFamily}`;
+}
+
+/** Base URL for one endpoint of a server, honoring protocol (default http) and
+ *  optional mount prefix. Generic engines expose `/v1`. */
+export function serverBaseUrl(srv: Pick<ServerConfig, "host" | "protocol" | "basePath">, port: number): string {
+	return serverRootUrl(srv, port, "v1");
 }
 
 export function idSafeHost(host: string): string {

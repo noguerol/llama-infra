@@ -4,12 +4,15 @@ import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, SettingsList, type SettingItem, Text } from "@earendil-works/pi-tui";
 
 import {
+	clearModelContextWindow,
 	clearModelMaxTokens,
 	DEFAULT_SERVER_PRIORITY,
 	DEFAULT_SETTINGS,
 	getConfigPath,
 	idSafeHost,
 	modelOptions,
+	normalizeBasePath,
+	normalizeContextWindow,
 	parseThinkingBudgetFieldOption,
 	saveConfig,
 	serverLabel,
@@ -90,6 +93,7 @@ const KIND_META: Record<ServerKindLike, { icon: string; label: string }> = {
 	llamacpp: { icon: "🦙", label: "llama.cpp" },
 	gufo: { icon: "🦉", label: "gufo" },
 	basalt: { icon: "🪨", label: "basalt" },
+	openwebui: { icon: "🌐", label: "Open-WebUI" },
 	zinc: { icon: "⚡", label: "ZINC" },
 	lucebox: { icon: "💡", label: "lucebox" },
 	dwarfstar: { icon: "🕵️", label: "ds4" },
@@ -110,7 +114,7 @@ function serverKindLabel(kind: string | undefined): string {
  *  unreachable for gufo: it answers /props with a placeholder, so cache_type_*
  *  never arrives. Excluding both keeps the badge list honest. */
 function showsGgufKvCache(kind: string | undefined): boolean {
-	return kind !== "vllm" && kind !== "gufo";
+	return kind !== "vllm" && kind !== "gufo" && kind !== "openwebui";
 }
 
 function metadataBadges(m: ModelMetadata | undefined, kind?: string): string {
@@ -146,6 +150,21 @@ function isServerUp(serverId: string): boolean {
 
 function countServerModels(serverId: string): number {
 	return shared.lastScan?.endpoints.filter((e) => e.serverId === serverId).reduce((a, e) => a + (e.ok ? e.models.length : 0), 0) ?? 0;
+}
+
+/** True when the server was detected as Open-WebUI on its last successful scan. */
+function serverIsOpenWebUI(serverId: string): boolean {
+	return shared.lastScan?.endpoints.some((e) => e.serverId === serverId && e.ok && e.server === "openwebui") ?? false;
+}
+
+/** Models currently discovered on servers detected as Open-WebUI. */
+function openWebUIModels(): PiModel[] {
+	const ids = new Set(
+		(shared.lastScan?.endpoints ?? [])
+			.filter((e) => e.ok && e.server === "openwebui")
+			.map((e) => e.serverId),
+	);
+	return shared.lastModels.filter((m) => m.endpoint?.serverId !== undefined && ids.has(m.endpoint.serverId));
 }
 
 
@@ -479,6 +498,11 @@ async function showServerMenu(ctx: ExtensionContext, srv: ServerConfig, deps: Ui
 				label: `🔒 Protocol: ${srv.protocol === "https" ? "https" : "http"}`,
 				description: srv.protocol === "https" ? "TLS (server proxied behind HTTPS)" : "plaintext HTTP",
 			},
+			{
+				value: "basePath",
+				label: `🛣️ Mount path: ${srv.basePath ?? ""}`,
+				description: "prefix before the native API root, e.g. /openwebui for a sub-path deployment",
+			},
 			...(srv.protocol === "https"
 				? [
 						{
@@ -505,6 +529,23 @@ async function showServerMenu(ctx: ExtensionContext, srv: ServerConfig, deps: Ui
 				label: `🕵️ ds4 probe: ${srv.probeDs4 ? "ON" : "OFF"}`,
 				description: "ping /v1/chat/completions when /v1/models fails",
 			},
+			...(serverIsOpenWebUI(srv.id)
+				? [
+						{
+							value: "owuiCtx",
+							label: `🪟 Open-WebUI context probe: ${srv.probeOpenWebUIContext ? "ON" : "OFF"}`,
+							description: "per-model detail crawl (N+1 requests) for params.num_ctx; only for small instances",
+						},
+						{
+							value: "owuiCtxFallback",
+							label: `🪟 Open-WebUI context fallback: ${srv.contextWindow ? `${srv.contextWindow.toLocaleString()} tokens` : "built-in default (32,768)"}`,
+							description: "used for Open-WebUI models without num_ctx; a model-reported value wins",
+						},
+						...(openWebUIModels().length > 0
+							? [{ value: "owuiModelCtx", label: "🪟 Open-WebUI per-model context", description: `${openWebUIModels().length} model(s)` }]
+							: []),
+					]
+				: []),
 			{
 				value: "key",
 				label: srv.apiKey ? "🔑 API key: set" : "🔑 API key: none",
@@ -552,6 +593,17 @@ async function showServerMenu(ctx: ExtensionContext, srv: ServerConfig, deps: Ui
 				if (srv.protocol === "http") delete srv.tlsInsecure;
 				saveConfig(config);
 				ctx.ui.notify(`🔒 ${serverLabel(srv)} now uses ${srv.protocol}`, "info");
+				await deps.rescan(ctx);
+				break;
+			}
+			case "basePath": {
+				const raw = await ctx.ui.input("🛣️ Mount path (optional, e.g. /openwebui)", srv.basePath ?? "");
+				if (raw === undefined) break;
+				const path = normalizeBasePath(raw);
+				if (path) srv.basePath = path;
+				else delete srv.basePath;
+				saveConfig(config);
+				ctx.ui.notify(`🛣️ ${serverLabel(srv)} mount path: ${path ?? "(root)"}`, "info");
 				await deps.rescan(ctx);
 				break;
 			}
@@ -619,6 +671,41 @@ async function showServerMenu(ctx: ExtensionContext, srv: ServerConfig, deps: Ui
 				ctx.ui.notify(`🕵️ ds4 probe ${srv.probeDs4 ? "ON" : "OFF"} for ${serverLabel(srv)}`, "info");
 				await deps.rescan(ctx);
 				break;
+			case "owuiCtx":
+				srv.probeOpenWebUIContext = srv.probeOpenWebUIContext !== true;
+				saveConfig(config);
+				ctx.ui.notify(
+					`🪟 Open-WebUI context probe ${srv.probeOpenWebUIContext ? "ON" : "OFF"} for ${serverLabel(srv)}`,
+					srv.probeOpenWebUIContext ? "warning" : "info",
+				);
+				await deps.rescan(ctx);
+				break;
+			case "owuiCtxFallback": {
+				const raw = await ctx.ui.input(
+					"🪟 Open-WebUI context fallback (blank/0 = built-in default 32,768)",
+					String(srv.contextWindow ?? 32768),
+				);
+				if (raw === undefined) break;
+				const trimmed = raw.trim();
+				const parsed = trimmed === "" || trimmed === "0" ? undefined : normalizeContextWindow(trimmed);
+				if (trimmed !== "" && trimmed !== "0" && parsed === undefined) {
+					ctx.ui.notify("❌ Invalid token count", "error");
+					break;
+				}
+				if (parsed) srv.contextWindow = parsed;
+				else delete srv.contextWindow;
+				saveConfig(config);
+				ctx.ui.notify(
+					`🪟 ${serverLabel(srv)} Open-WebUI context fallback: ${parsed ? `${parsed.toLocaleString()} tokens` : "built-in default (32,768)"}`,
+					"info",
+				);
+				await deps.rescan(ctx);
+				break;
+			}
+			case "owuiModelCtx": {
+				await showOpenWebUIContextMenu(ctx, srv, deps);
+				break;
+			}
 			case "key": {
 				if (srv.apiKey) {
 					const clear = await ctx.ui.confirm("🔑 API key", `A key is set for ${serverLabel(srv)}. Clear it?`);
@@ -711,6 +798,9 @@ async function addServerFlow(ctx: ExtensionContext, deps: UiDeps): Promise<void>
 		);
 		return;
 	}
+	const basePathRaw = await ctx.ui.input("🛣️ Mount path (optional, e.g. /openwebui)", "");
+	if (basePathRaw === undefined) return;
+	const basePath = normalizeBasePath(basePathRaw);
 	const label = await ctx.ui.input("🏷️ Label (optional)", trimmedHost);
 	if (label === undefined) return;
 	const probeDs4 = await ctx.ui.confirm(
@@ -743,6 +833,7 @@ async function addServerFlow(ctx: ExtensionContext, deps: UiDeps): Promise<void>
 		probeDs4,
 		...(useHttps ? { protocol: "https" as const } : {}),
 		...(useHttps && selfSigned ? { tlsInsecure: true } : {}),
+		...(basePath ? { basePath } : {}),
 	});
 	saveConfig(config);
 	ctx.ui.notify(`➕ Server added: ${label.trim() || trimmedHost} (${trimmedHost}) — ports ${ports.join(", ")}`, "info");
@@ -986,6 +1077,95 @@ async function editModelMaxTokens(ctx: ExtensionContext, modelId: string): Promi
 		opts.maxTokens = action as number;
 		changed = true;
 		ctx.ui.notify(`📏 Output cap = ${(action as number).toLocaleString()}`, "info");
+	}
+}
+
+// ── Open-WebUI per-model context override ──────────────────────────────────
+function contextWindowSummary(v?: number): string {
+	return v !== undefined ? `${v.toLocaleString()} tokens` : "— (server fallback / 32,768)";
+}
+
+async function showOpenWebUIContextMenu(ctx: ExtensionContext, srv: ServerConfig, deps: UiDeps): Promise<void> {
+	const config = shared.activeConfig!;
+	const models = openWebUIModels().filter((m) => m.endpoint?.serverId === srv.id);
+	// The server menu is only offered for detected Open-WebUI servers, but a
+	// config can change between menu open and this submenu; never edit another
+	// server kind's models here.
+	if (!serverIsOpenWebUI(srv.id)) {
+		ctx.ui.notify("🪟 Open-WebUI was not detected on this server on the last scan", "warning");
+		return;
+	}
+	for (;;) {
+		const items: Array<{ value: string; label: string; description?: string }> = [];
+		for (const m of models) {
+			items.push({
+				value: m.id,
+				label: `🪟 ${m.name}`,
+				description: `effective ctx ${m.contextWindow.toLocaleString()} · override ${contextWindowSummary(modelOptions()[m.id]?.contextWindow)}`,
+			});
+		}
+		if (items.length === 0) {
+			ctx.ui.notify("🪟 no Open-WebUI models discovered on this server yet", "warning");
+			return;
+		}
+		items.push({ value: "__back", label: "← Back", description: "" });
+		const picked = await selectFrom(ctx, `🪟 Open-WebUI context — ${serverLabel(srv)}`, items);
+		if (picked === undefined || picked === "__back") return;
+		const changed = await editOpenWebUIModelContext(ctx, picked);
+		if (changed) {
+			saveConfig(config);
+			ctx.ui.notify("🪟 Context window saved — re-registering", "info");
+			await deps.rescan(ctx);
+		}
+	}
+}
+
+async function editOpenWebUIModelContext(ctx: ExtensionContext, modelId: string): Promise<boolean> {
+	const config = shared.activeConfig!;
+	let changed = false;
+	for (;;) {
+		const opts = (modelOptions()[modelId] ??= {} as ModelOptions);
+		const current = opts.contextWindow;
+		const action = await selectFrom<number | string>(ctx, `🪟 Context window for ${modelId}`, [
+			...(current !== undefined
+				? [{ value: "clear", label: `🗑️ Clear override (now ${current.toLocaleString()})`, description: "fall back to num_ctx / server fallback / 32,768" }]
+				: []),
+			{ value: 8192, label: "8,192", description: "" },
+			{ value: 32768, label: "32,768", description: "" },
+			{ value: 65536, label: "65,536", description: "" },
+			{ value: 131072, label: "131,072", description: "" },
+			{ value: 262144, label: "262,144", description: "" },
+			{ value: 524288, label: "524,288", description: "" },
+			{ value: 1048576, label: "1,048,576", description: "" },
+			{ value: "custom", label: "✏️ Custom value…", description: "enter any token count" },
+			{ value: "__back", label: "← Back", description: "" },
+		]);
+		if (action === undefined || action === "__back") {
+			if (Object.keys(opts).length === 0) delete config.modelOptions[modelId];
+			return changed;
+		}
+		if (action === "clear") {
+			const removed = clearModelContextWindow(modelId);
+			changed = changed || removed;
+			ctx.ui.notify(`🗑️ Context window override cleared for ${modelId}`, "info");
+			continue;
+		}
+		if (action === "custom") {
+			const raw = await ctx.ui.input("✏️ Custom context window (tokens)", String(current ?? 32768));
+			if (raw === undefined) continue;
+			const parsed = parseInt(raw.trim(), 10);
+			if (isNaN(parsed) || parsed < 1) {
+				ctx.ui.notify("❌ Invalid token count", "error");
+				continue;
+			}
+			opts.contextWindow = parsed;
+			changed = true;
+			ctx.ui.notify(`🪟 Context window = ${parsed.toLocaleString()}`, "info");
+			continue;
+		}
+		opts.contextWindow = action as number;
+		changed = true;
+		ctx.ui.notify(`🪟 Context window = ${(action as number).toLocaleString()}`, "info");
 	}
 }
 
