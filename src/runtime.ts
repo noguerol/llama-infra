@@ -619,12 +619,33 @@ function disableBudgetFieldOnModel(model: any): void {
 	}
 }
 
+/** pi-ai echoes the REQUEST model id in streamed assistant messages. Since the
+ *  request carries the raw server id, every recorded response would name it
+ *  without the registered `(host:port)` tag. On resume, pi's branch selection
+ *  then tries to restore `provider/<raw id>`, which is not in the registry, and
+ *  falls back to another provider's default model. Rewrite the echoed model id
+ *  back to the registered one while leaving the request id untouched. */
+export function restoreRegisteredResponseModel(
+	event: any,
+	rawId: string | undefined,
+	registeredId: string | undefined,
+): any {
+	if (!event || typeof event !== "object" || !rawId || !registeredId || rawId === registeredId) return event;
+	for (const target of [event.partial, event.message, event.error]) {
+		if (target && typeof target === "object" && target.model === rawId) target.model = registeredId;
+	}
+	return event;
+}
+
 export function createLongTimeoutOpenAICompletionsStream(model: any, context: any, options?: Record<string, any>) {
 	const out = new ForwardedAssistantMessageEventStream();
 	void (async () => {
 		try {
 			const streamSimple = await loadOpenAICompletionsStreamSimple();
 			const requestModel = toServerRequestModel(model);
+			const registeredModelId = typeof model?.id === "string" ? model.id : undefined;
+			const rawRequestModelId = typeof requestModel?.id === "string" ? requestModel.id : undefined;
+			const forwardedEvent = (event: any) => restoreRegisteredResponseModel(event, rawRequestModelId, registeredModelId);
 			// pi-ai calls `onPayload` with the FINAL request body (tool schemas
 			// included), so clamping there covers both normal turns and nested
 			// ctx.modelRegistry.streamSimple() calls, which bypass the
@@ -673,11 +694,11 @@ export function createLongTimeoutOpenAICompletionsStream(model: any, context: an
 				const buffered: any[] = [];
 				/** Flush what was buffered, drain the rest and close the stream. */
 				const finish = async () => {
-					for (const event of buffered) out.push(event);
+					for (const event of buffered) out.push(forwardedEvent(event));
 					for (;;) {
 						const next = await iterator.next();
 						if (next.done) break;
-						out.push(next.value);
+						out.push(forwardedEvent(next.value));
 					}
 					if (typeof stream.result === "function") out.end(await stream.result());
 					else out.end();
