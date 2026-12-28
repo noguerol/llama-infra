@@ -32,6 +32,16 @@ export interface ServerConfig {
 	/** URL scheme used to probe and request this machine (default: "http").
 	 *  "https" for servers proxied behind TLS (e.g. Tailscale serve, Caddy). */
 	protocol?: "http" | "https";
+	/** Optional mount prefix before the server's native API root (e.g. "/openwebui"
+	 *  for an Open-WebUI sub-path deployment). Not the API version segment:
+	 *  generic engines use /v1, Open-WebUI uses its discovered /api/v1 or /v1. */
+	basePath?: string;
+	/** Open-WebUI only: opt-in N+1 detail crawl for `params.num_ctx` on models
+	 *  whose list payload carries no context. Default: false. */
+	probeOpenWebUIContext?: boolean;
+	/** Open-WebUI only: fallback context window for models that report none
+	 *  (e.g. no `num_ctx` configured). Absent = built-in 32,768. */
+	contextWindow?: number;
 	/** Accept an unverifiable TLS certificate (self-signed / private CA). Only
 	 *  applies with `protocol: "https"`; keep it off for hosts you do not own. */
 	tlsInsecure?: boolean;
@@ -69,6 +79,9 @@ export interface ModelOptions {
 	drafter?: string;
 	/** Per-model output cap; wins over the server-reported max_tokens and over settings.maxOutputTokens; clamped to the model contextWindow. */
 	maxTokens?: number;
+	/** Open-WebUI only: manual context-window override (tokens). Wins over
+	 *  server-reported `num_ctx`, the server fallback and 32,768. */
+	contextWindow?: number;
 }
 
 export interface SettingsConfig {
@@ -151,11 +164,27 @@ export interface LmStudioModelsResponse {
 	object?: string;
 }
 
+/** Tolerant view of Open-WebUI's model metadata card (`info`). */
+export interface OpenWebUIModelInfo {
+	id?: string;
+	name?: string;
+	version_id?: string;
+	updated_at?: number;
+	params?: { num_ctx?: number; model_controls?: Record<string, unknown>; [key: string]: unknown };
+	meta?: { capabilities?: { vision?: boolean; [key: string]: unknown }; [key: string]: unknown };
+	[key: string]: unknown;
+}
+
 export interface LlamaCppModel {
 	id: string;
 	name?: string;
 	object?: string;
 	owned_by?: string;
+	/** Open-WebUI model metadata card (info.version_id/access_grants/meta...). */
+	info?: OpenWebUIModelInfo;
+	/** Optional top-level Open-WebUI params (`num_ctx`) and legacy num_ctx. */
+	params?: { num_ctx?: number; [key: string]: unknown };
+	num_ctx?: number;
 	display_name?: string;
 	path?: string;
 	/** vLLM: absolute checkpoint path (equivalent to `path` for extracting the quant tag). */
@@ -239,7 +268,7 @@ export interface ServerProps {
  * context as `meta.n_ctx` + `context_length`, its modalities as
  * `architecture.input_modalities` and its KV type in the `basalt.kv` card.
  */
-export type ServerKind = "llamacpp" | "gufo" | "basalt" | "zinc" | "lucebox" | "dwarfstar" | "lmstudio" | "vllm";
+export type ServerKind = "llamacpp" | "gufo" | "basalt" | "openwebui" | "zinc" | "lucebox" | "dwarfstar" | "lmstudio" | "vllm";
 export type ServerMode = "single" | "router" | "unknown";
 
 export interface ModelMetadata {

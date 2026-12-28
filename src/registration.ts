@@ -3,7 +3,9 @@
 
 import {
 	DEFAULT_API_KEY,
+	DEFAULT_CONTEXT_WINDOW,
 	PROVIDER_NAME,
+	normalizeContextWindow,
 	baseName,
 	idSafeHost,
 	makeCompat,
@@ -23,7 +25,7 @@ import type {
 	PiModel,
 	ScanResult,
 } from "./types.ts";
-import { cleanModelName, lmStudioContextLength } from "./scan.ts";
+import { cleanModelName, lmStudioContextLength, openWebUIContextOf } from "./scan.ts";
 import { createLongTimeoutOpenAICompletionsStream, advertisedContextWindow } from "./runtime.ts";
 
 /** Compact badge string appended to display names when enabled. */
@@ -112,6 +114,32 @@ function toPiModel(
 			serverModelId: alias,
 			name: `${displayName}${badgeSuffix(modelMeta, settings.showBadgesInNames)}`,
 			reasoning: ep.props?.capabilities?.reasoning_supported ?? true,
+			contextWindow,
+			maxTokens: model.max_tokens ?? Math.min(contextWindow, settings.maxOutputTokens),
+			compat,
+		};
+	}
+
+	// Open-WebUI: router/proxy over many providers. Context is optional; a
+	// per-model override wins over num_ctx, then the server fallback, then 32,768.
+	if (kind === "openwebui") {
+		const displayName = cleanModelName(String(model.name || rawId));
+		const serverFallback = normalizeContextWindow(srv.contextWindow);
+		const overrideCtx = normalizeContextWindow(modelOptionsFor(rawId)?.contextWindow);
+		const contextWindow =
+			overrideCtx ??
+			openWebUIContextOf(model) ??
+			model.context_window ??
+			model.context_length ??
+			serverFallback ??
+			DEFAULT_CONTEXT_WINDOW;
+		const { routerStatus: _routerStatus, cacheK: _cacheK, cacheV: _cacheV, ...commonOwui } = common;
+		return {
+			...commonOwui,
+			id: `${displayName}${machineTag}`,
+			serverModelId: rawId,
+			name: `${displayName}${badgeSuffix(modelMeta, settings.showBadgesInNames)}`,
+			reasoning: false,
 			contextWindow,
 			maxTokens: model.max_tokens ?? Math.min(contextWindow, settings.maxOutputTokens),
 			compat,

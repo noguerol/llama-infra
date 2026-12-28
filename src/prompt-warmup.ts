@@ -24,6 +24,7 @@ const KIND_LUCEBOX = "lucebox";
 const KIND_DS4 = "ds4";
 const KIND_ZINC = "zinc";
 const KIND_LMSTUDIO = "lmstudio";
+const KIND_OPENWEBUI = "openwebui";
 
 const SAVE_DEBOUNCE_MS = 5_000;
 const MAX_TEMPLATES = 30;
@@ -49,12 +50,12 @@ const WARMUP_TIMEOUT_MS = envInt("PI_WARMUP_TIMEOUT_MS", 180_000);
 const COOLDOWN_MS = envInt("PI_WARMUP_COOLDOWN_MS", 15_000);
 const DEBUG_LOG_ENABLED = envBool("PI_WARMUP_DEBUG", false);
 
-function warmupEnabledFor(kind: string | undefined): boolean {
-	return kind !== KIND_ZINC;
+export function warmupEnabledFor(kind: string | undefined): boolean {
+	return kind !== KIND_ZINC && kind !== KIND_OPENWEBUI;
 }
 
-function cachePromptSupported(kind: string | undefined): boolean {
-	return kind !== KIND_ZINC && kind !== KIND_LMSTUDIO;
+export function cachePromptSupported(kind: string | undefined): boolean {
+	return kind !== KIND_ZINC && kind !== KIND_LMSTUDIO && kind !== KIND_OPENWEBUI;
 }
 
 function normalizeBaseUrl(baseUrl: string | undefined): string {

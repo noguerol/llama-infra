@@ -2,13 +2,13 @@
 
 ![llama-infra banner](https://raw.githubusercontent.com/noguerol/llama-infra/main/docs/banner.jpeg)
 
-**llama-infra** turns pi into a first-class citizen of your local LLM infrastructure. It is built primarily around **llama.cpp** and its family (ZINC, DwarfStar/ds4, lucebox, LM Studio), and now also speaks the most popular OpenAI-compatible runtimes — **vLLM / SGLang / TGI** — and the **halogen**, **gufo** and **basalt** engines. It probes any number of machines — localhost, LAN or Tailscale — discovers every served model, registers them into pi's native `/model` list, and gives you live Prometheus metrics, per-model thinking budgets, vision detection and a full configuration UI — all without leaving the pi prompt.
+**llama-infra** turns pi into a first-class citizen of your local LLM infrastructure. It is built primarily around **llama.cpp** and its family (ZINC, DwarfStar/ds4, lucebox, LM Studio), and now also speaks the most popular OpenAI-compatible runtimes — **vLLM / SGLang / TGI** — and the **halogen**, **gufo**, **basalt** and **Open-WebUI** servers. It probes any number of machines — localhost, LAN or Tailscale — discovers every served model, registers them into pi's native `/model` list, and gives you live Prometheus metrics, per-model thinking budgets, vision detection and a full configuration UI — all without leaving the pi prompt.
 
 ---
 
 ## Supported Servers
 
-Every endpoint llama-infra talks to runs llama.cpp, a direct variant, or an OpenAI-compatible server (vLLM-family, halogen, gufo or basalt):
+Every endpoint llama-infra talks to runs llama.cpp, a direct variant, or an OpenAI-compatible server (vLLM-family, halogen, gufo, basalt or Open-WebUI):
 
 | Server | Detection | Notes |
 |--------|-----------|-------|
@@ -21,6 +21,7 @@ Every endpoint llama-infra talks to runs llama.cpp, a direct variant, or an Open
 | **gufo** | `owned_by: "gufo"` in `GET /v1/models` | llama.cpp fork with its own runtime; context from `context_length`, drafter from `/slots[].speculative`; `/props` is a placeholder (**400** without `?model=`), so no GGUF metadata and no LM Studio catalog probes; thinking on/off via `chat_template_kwargs.enable_thinking` (see [gufo](#gufo)) |
 | **basalt** | `owned_by: "basalt"` in `GET /v1/models`, or `build_info: "basalt <version>"` in `/props` | Blackwell inference engine (OpenAI + Anthropic APIs); router over configured presets (`status` per row), context from `meta.n_ctx` / `context_length`, vision from `architecture.input_modalities`, KV type from the `basalt` card, thinking on/off via `chat_template_kwargs.enable_thinking`, metrics in the `basalt_` namespace (see [basalt](#basalt)) |
 | **halogen** | `owned_by: "halogen"` in `GET /v1/models` with **no** `/props` | OpenAI-compatible engine; context **and vision** read from `GET /health` (`slot_ctx` / `context`, `vision.enabled`); thinking on/off via `chat_template_kwargs.enable_thinking`; metrics served in the `llamacpp:` namespace (see [halogen](#halogen)) |
+| **Open-WebUI** | `info` metadata card on `GET /api/v1/models` or `GET /v1/models` (or `/api/config` naming Open WebUI) | Web UI/proxy over many providers; probes `/v1` then `/api/v1` (version-dependent), vision from `info.meta.capabilities.vision`, context from `num_ctx` when published or Open-WebUI-only override/fallback, otherwise 32,768; `basePath` supports sub-path mounts (see [Open-WebUI](#open-webui)) |
 
 Anything else (Ollama, cloud APIs…) is out of scope — use pi's built-in providers for those.
 
@@ -43,6 +44,7 @@ Anything else (Ollama, cloud APIs…) is out of scope — use pi's built-in prov
 - **gufo support** — auto-detects `owned_by: "gufo"`, reads the context window from `context_length` and the 🚀 drafter from `/slots[].speculative`, keeps the llama.cpp thinking contract (`thinking_budget_tokens` + `chat_template_kwargs.enable_thinking`), keeps prompt warmup on (`cache_prompt` reuse verified), skips the `/props` and LM Studio probes gufo cannot answer, and reads gufo's `llamacpp:`-namespace metrics for the speed footer and 🎯 spec-accept rate (see [gufo](#gufo))
 - **halogen support** — auto-detects `owned_by: "halogen"` and reads **both** the real context window (`/health` `slot_ctx` / `context`) and the vision capability (`/health.vision.enabled`), with an 8 s probe floor and a sticky per-machine context, so pi never compacts at the 32k fallback on a 262k model and vision-enabled models register with the 👁️ badge; thinking can be turned **off/on** through `chat_template_kwargs.enable_thinking` (see [halogen](#halogen))
 - **basalt support** — auto-detects `owned_by: "basalt"` (or `/props` `build_info: "basalt …"`), registers its router rows with the context from `meta.n_ctx` / `context_length`, vision from `architecture.input_modalities` and the KV type from the `basalt` card, keeps the llama.cpp thinking contract (`thinking_budget_tokens` + `chat_template_kwargs.enable_thinking`), and reads the `basalt_*` Prometheus namespace for the speed footer and 🎯 spec-accept rate (see [basalt](#basalt))
+- **Open-WebUI support** — detects its native `/api/v1` or `/v1` API family, maps `info.meta.capabilities.vision` to image input, reads `num_ctx` when published and supports Open-WebUI-only per-model/per-server context overrides plus an opt-in detail probe; `basePath` handles sub-path deployments (see [Open-WebUI](#open-webui))
 - **ZINC workaround** — ZINC rejects non-empty model IDs; the payload hook rewrites the request and normalizes tool definitions automatically
 - **Vision detection** — scans `/proc` for local llama-server processes launched with `--mmproj` and marks those models as image-capable; also reads server-reported `modalities` / `input_modalities` and halogen's `/health.vision.enabled`
 - **Native configuration UI** — everything configurable through `/llama-infra config`; the discovery settings panel uses pi's own `/settings` component (`SettingsList`): one row per option with its value, a help line under the list explaining the highlighted option, Enter/Space to change, fuzzy search; no config file editing required
@@ -76,7 +78,7 @@ pi remove npm:pi-llama-infra
 
 > **Security:** pi packages run with full system access. Install only packages you trust and review the source.
 
-**Requirements:** a working pi installation and at least one supported server running somewhere accessible (localhost, LAN or Tailscale): a llama.cpp-family server, an OpenAI-compatible vLLM/SGLang/TGI endpoint, a halogen server, a gufo server or a basalt server. LM Studio works when its local server is started (Developer tab or `lms server start`, usually on `http://localhost:1234/v1`).
+**Requirements:** a working pi installation and at least one supported server running somewhere accessible (localhost, LAN or Tailscale): a llama.cpp-family server, an OpenAI-compatible vLLM/SGLang/TGI endpoint, a halogen server, a gufo server, a basalt server or an Open-WebUI instance. LM Studio works when its local server is started (Developer tab or `lms server start`, usually on `http://localhost:1234/v1`).
 
 ## Quick Start
 
@@ -359,6 +361,59 @@ gufo models are registered with pi's `qwen-chat-template` thinking format, so pi
 - basalt serves one model per loaded service and swaps on demand; the model that is not loaded is a 💤 row, and its `/props` is fetched only after it loads.
 - basalt is strict about the context window: `prompt + max_tokens > max-context` is answered with HTTP 400 and **never truncated**. llama-infra's clamp and overflow retry handle it client-side (see [Tools-aware request clamp + overflow self-healing](#tools-aware-request-clamp--overflow-self-healing)); the engine itself can also shorten the request instead, with `--fit-max-tokens` or `"fit-max-tokens": true` in the `engine` section of its `basalt_config.json`.
 
+## Open-WebUI
+
+[Open-WebUI](https://openwebui.com) is a web UI and proxy over many providers, not a single inference engine. Its API layout varies between releases: current builds expose the OpenAI-compatible endpoints and rich model list under `/api/v1`, while other builds document `/v1` as the compatibility layer. llama-infra probes `/v1/models` first and `/api/v1/models` second, accepts only JSON model-list responses (Open-WebUI's SPA answers `200 text/html`), detects Open-WebUI from its `info` metadata card and `/api/config`, and keeps the API family that answered as the endpoint `baseUrl`.
+
+**Vision / input modalities** — Open-WebUI publishes booleans, not Pi modality arrays:
+
+```json
+"info": { "meta": { "capabilities": { "vision": true, "file_upload": true } } }
+```
+
+Models register as `["text"]`, with `"image"` added when `info.meta.capabilities.vision === true`; `file_upload` is not vision. `modelOptions[id].vision` remains the manual override.
+
+**Context window — Open-WebUI-only overrides.** Open-WebUI usually does not publish context length in the model list; the value exists only on the per-model detail endpoint (`GET /api/v1/models/model?id=<id>` → `params.num_ctx`) and only when `num_ctx` is configured. Resolution order:
+
+1. `modelOptions[id].contextWindow` — per-model override (Open-WebUI models only; configured under the server menu → **🪟 Open-WebUI per-model context**).
+2. `num_ctx` found in the list payload (`params.num_ctx`, `info.params.num_ctx`, `num_ctx`).
+3. `params.num_ctx` from the per-model detail endpoint, only when `probeOpenWebUIContext: true` is enabled on the server.
+4. `servers[].contextWindow` — per-server Open-WebUI fallback (server menu → **🪟 Open-WebUI context fallback**).
+5. Built-in **32,768** fallback.
+
+The per-model detail probe is opt-in because it is an **N+1 request crawl** on every scan and can load large Open-WebUI instances; with the default `false`, a scan stays at the model-list requests, and models without context use the server fallback or 32,768. When enabled it skips models with list-reported context or an override, caps concurrency at 4, and tolerates 404/HTML/empty responses. These overrides are scoped to Open-WebUI and do not alter the context logic of other server kinds.
+
+**Sub-path deployments** — `basePath` is a mount prefix, default `""`, placed before the native API root:
+
+- `basePath: ""` → `http://host:3000/api/v1` (Open-WebUI) or `http://host:8080/v1` (generic engines)
+- `basePath: "/openwebui"` → `http://host:3000/openwebui/api/v1`
+
+Do not include `/api` or `/v1` in `basePath` for Open-WebUI — the discovered API family supplies that segment.
+
+**Example configuration**
+
+```json
+{
+  "servers": [
+    {
+      "id": "openwebui",
+      "host": "mybox",
+      "ports": [3000],
+      "enabled": true,
+      "apiKey": "sk-…",
+      "basePath": "",
+      "probeOpenWebUIContext": false,
+      "contextWindow": 262144
+    }
+  ],
+  "modelOptions": {
+    "model-latest (mybox:3000)": { "contextWindow": 262144 }
+  }
+}
+```
+
+**Thinking and probes** — Open-WebUI models are registered thinking-free (`reasoning: false`) because thinking controls depend on the upstream provider. `/props`, `/slots`, LM Studio catalog probes, header warmup and `/metrics` polling are skipped for Open-WebUI endpoints.
+
 ## Commands
 
 | Command | Description |
@@ -376,7 +431,7 @@ gufo models are registered with pi's `qwen-chat-template` thinking format, so pi
 
 The main config menu branches into submenus:
 
-- **🖥️ Servers** — add/remove/edit servers; per-server settings (host, protocol http/https, ports, API key, probeDs4, label)
+- **🖥️ Servers** — add/remove/edit servers; per-server settings (host, protocol http/https, mount path, ports, API key, probeDs4, Open-WebUI context probe/fallback/per-model overrides, label)
 - **🔄 Scan** — rescan all servers now
 - **📋 Models** — per-model options (thinking budgets, replace/remove)
 - **🧪 Test** — connectivity test of all configured servers
@@ -502,6 +557,9 @@ Everything is configurable through the UI, but the persisted file is `~/.pi/agen
 | `probeDs4` | `false` | Opt-in: ping `/v1/chat/completions` for DwarfStar/ds4 servers |
 | `apiKey` | — | Optional bearer token sent on discovery and per-model requests |
 | `protocol` | `http` | URL scheme for this machine: `http` or `https` (servers proxied behind TLS) |
+| `basePath` | `""` | Optional mount prefix before the server's native API root, e.g. `"/openwebui"` for a sub-path deployment. Not the API version segment |
+| `probeOpenWebUIContext` | `false` | Open-WebUI only: opt-in per-model detail crawl (`/api/v1/models/model?id=…` → `params.num_ctx`) for models without list-reported context. N+1 requests per scan; keep off for large model lists |
+| `contextWindow` | — | Open-WebUI only: fallback context window (tokens) for models that report none; a model-reported value wins |
 | `tlsInsecure` | `false` | Accept an unverifiable certificate (self-signed / private CA) from this host. Only applies with `protocol: "https"`; verification stays on otherwise |
 | `priority` | `100` | Preference order among online servers when `autoSelectModel` picks one: lower wins, `0` = the default; equal values keep the config order |
 | `costProfile` | — | `{ kW, ratePerKwh }` energy-cost profile for this machine; enables 💰 estimation (see [Energy Cost](#energy-cost-)) |
@@ -575,6 +633,10 @@ Models are registered with compact display ids: `ModelName (host:port)`, e.g. `E
 pi sends the compact id to the extension's request hook, which transparently rewrites it to the raw server-side id (the GGUF path, alias or router id the server advertised in `/v1/models`) before the request leaves pi. Config keys under `modelOptions` use the compact id; legacy `host:port/model` keys are migrated automatically on the first scan.
 
 With `prefixModelIds: false` the machine tag is omitted (`ModelName`); it is re-added automatically only when two models would otherwise collide.
+
+### Open-WebUI per-model context
+
+`modelOptions[id].contextWindow` is an Open-WebUI-only override used when the server publishes no context or the value is wrong. Configure it from **🌐 Servers → Open-WebUI server → 🪟 Open-WebUI per-model context**; it accepts the same key forms as other `modelOptions` entries. It is applied before `settings.contextMarginRatio` and the `maxTokens` clamp.
 
 ### Thinking budgets in the UI
 
