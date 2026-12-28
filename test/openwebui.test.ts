@@ -579,6 +579,226 @@ check("clearModelContextWindow preserves siblings", clearModelContextWindow("mix
 	check("missing entry is a no-op", clearModelContextWindow("nope") === false);
 }
 
+// ── 11) regression: per-model override keyed by the registered id ──────────
+console.log("openwebui: per-model override keyed by the registered display id");
+{
+	const rawId = "acme/display-name";
+	const rowModel: LlamaCppModel = {
+		id: rawId,
+		name: "My Model",
+		object: "model",
+		owned_by: "openai",
+		info: { id: rawId, name: "My Model", version_id: "v1", params: {}, meta: { capabilities: {} } },
+	};
+	const scan: ScanResult = {
+		totalModels: 1,
+		serversUp: 1,
+		serversTotal: 1,
+		endpoints: [
+			{
+				ok: true,
+				serverId: "owui",
+				label: "Open-WebUI",
+				host: "owui",
+				port: 3000,
+				baseUrl: "http://owui:3000/api/v1",
+				server: "openwebui",
+				mode: "single",
+				latencyMs: 1,
+				models: [rowModel],
+				meta: new Map(),
+			},
+		],
+	};
+	const config: InfraConfig = {
+		servers: [{ id: "owui", host: "owui", ports: [3000], enabled: true }],
+		settings: { ...DEFAULT_SETTINGS },
+		modelOptions: {},
+	};
+	setActiveConfig(config);
+	shared.serverModelIds.clear();
+	shared.compactModelIds.clear();
+	const pi: any = { unregisterProvider: () => undefined, registerProvider: () => undefined };
+	const first = buildAndRegisterProvider(pi, scan, config, { persistCache: false })[0];
+	check("registered display id differs from the raw id", first.id !== rawId, first.id);
+	// What the server menu saves: the registered model id.
+	config.modelOptions[first.id] = { contextWindow: 8192 };
+	setActiveConfig(config);
+	const second = buildAndRegisterProvider(pi, scan, config, { persistCache: false })[0];
+	check(
+		"override saved under the registered id is applied",
+		second.contextWindow === 8192,
+		`${second.contextWindow} (key=${first.id})`,
+	);
+	// A raw-id key still works for hand-edited configs.
+	const rawKeyConfig: InfraConfig = {
+		...config,
+		modelOptions: { [rawId]: { contextWindow: 16384 } },
+	};
+	setActiveConfig(rawKeyConfig);
+	const third = buildAndRegisterProvider(pi, scan, rawKeyConfig, { persistCache: false })[0];
+	check("raw-id override key still applies", third.contextWindow === 16384, String(third.contextWindow));
+	// The exact registered key wins when both exist.
+	const bothConfig: InfraConfig = {
+		...config,
+		modelOptions: { [rawId]: { contextWindow: 16384 }, [first.id]: { contextWindow: 8192 } },
+	};
+	setActiveConfig(bothConfig);
+	const fourth = buildAndRegisterProvider(pi, scan, bothConfig, { persistCache: false })[0];
+	check("registered-id override wins when both keys exist", fourth.contextWindow === 8192, String(fourth.contextWindow));
+}
+
+// ── 12) regression: server-reported max_tokens is capped by the context ────
+console.log("openwebui: server-reported max_tokens respects the context cap");
+{
+	const rawId = "acme/reported-max";
+	const scan: ScanResult = {
+		totalModels: 1,
+		serversUp: 1,
+		serversTotal: 1,
+		endpoints: [
+			{
+				ok: true,
+				serverId: "owui",
+				label: "Open-WebUI",
+				host: "owui",
+				port: 3000,
+				baseUrl: "http://owui:3000/api/v1",
+				server: "openwebui",
+				mode: "single",
+				latencyMs: 1,
+				models: [
+					{
+						id: rawId,
+						name: "Reported Max",
+						info: { params: { num_ctx: 8192 }, meta: { capabilities: {} } },
+						max_tokens: 32768,
+					},
+				],
+				meta: new Map(),
+			},
+		],
+	};
+	const config: InfraConfig = {
+		servers: [{ id: "owui", host: "owui", ports: [3000], enabled: true }],
+		settings: { ...DEFAULT_SETTINGS },
+		modelOptions: {},
+	};
+	setActiveConfig(config);
+	shared.serverModelIds.clear();
+	shared.compactModelIds.clear();
+	const pi: any = { unregisterProvider: () => undefined, registerProvider: () => undefined };
+	const m = buildAndRegisterProvider(pi, scan, config, { persistCache: false })[0];
+	check("contextWindow comes from num_ctx", m.contextWindow === 8192, String(m.contextWindow));
+	check("server-reported max_tokens is clamped to the context", m.maxTokens === 8192, String(m.maxTokens));
+}
+
+// ── 13) discovery regressions ──────────────────────────────────────────────
+console.log("openwebui: discovery fallbacks");
+{
+	// (a) plain /v1 list + /api/config identity, no readable /api/v1 list.
+	const server = http.createServer((req, res) => {
+		const url = new URL(req.url ?? "/", "http://127.0.0.1");
+		const send = (code: number, body: unknown, type = "application/json") => {
+			res.writeHead(code, { "content-type": type });
+			res.end(typeof body === "string" ? body : JSON.stringify(body));
+		};
+		if (url.pathname === "/v1/models") {
+			return send(200, { object: "list", data: [{ id: "plain-model", object: "model", owned_by: "llama.cpp" }] });
+		}
+		if (url.pathname === "/api/config") return send(200, { status: true, name: "Open WebUI", version: "0.14.3" });
+		if (url.pathname === "/api/v1/models") return send(404, { detail: "not found" });
+		return send(404, { error: "not found" });
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+	const port = (server.address() as { port: number }).port;
+	try {
+		setActiveConfig({ servers: [], settings: { ...DEFAULT_SETTINGS }, modelOptions: {} } as InfraConfig);
+		const ep = await fetchModelsFromEndpoint(
+			{ id: "owui", host: "127.0.0.1", ports: [port], enabled: true },
+			port,
+			DEFAULT_SETTINGS,
+			new Map(),
+		);
+		check("plain /v1 list is discovered", ep.ok === true, ep.error);
+		check("plain /v1 list with Open-WebUI config identifies the kind", ep.server === "openwebui", ep.server);
+		check("keeps the working /v1 baseUrl", ep.baseUrl === `http://127.0.0.1:${port}/v1`, ep.baseUrl);
+	} finally {
+		server.close();
+	}
+}
+{
+	// (b) signature changes when the API family changes, even with the same list.
+	const mk = (baseUrl: string): ScanResult["endpoints"][number] => ({
+		ok: true,
+		serverId: "owui",
+		label: "Open-WebUI",
+		host: "owui",
+		port: 3000,
+		baseUrl,
+		server: "openwebui",
+		mode: "single",
+		latencyMs: 1,
+		models: [row(TEXT_ID)],
+		meta: new Map(),
+	});
+	const { modelsSignature } = await import("../src/scan.ts");
+	const sigV1 = modelsSignature([mk("http://owui:3000/v1")]);
+	const sigApi = modelsSignature([mk("http://owui:3000/api/v1")]);
+	check("signature changes when the API family changes", sigV1 !== sigApi, `${sigV1} vs ${sigApi}`);
+}
+{
+	// (c) a 503 from /v1 is a loading state; /api/v1 is not probed.
+	let apiV1Hits = 0;
+	const server = http.createServer((req, res) => {
+		if (req.url?.startsWith("/v1/models")) {
+			res.writeHead(503, { "content-type": "application/json" });
+			return res.end(JSON.stringify({ error: "model is loading" }));
+		}
+		if (req.url?.startsWith("/api/v1/models")) apiV1Hits++;
+		res.writeHead(404, { "content-type": "application/json" });
+		res.end(JSON.stringify({ error: "not found" }));
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+	const port = (server.address() as { port: number }).port;
+	try {
+		const ep = await fetchModelsFromEndpoint(
+			{ id: "local", host: "127.0.0.1", ports: [port], enabled: true },
+			port,
+			DEFAULT_SETTINGS,
+			new Map(),
+		);
+		check("503 keeps the endpoint in loading state", ep.loading === true && ep.ok === false, `${ep.loading}/${ep.ok}`);
+		check("loading /v1 response does not trigger an /api/v1 fallback", apiV1Hits === 0, String(apiV1Hits));
+	} finally {
+		server.close();
+	}
+}
+{
+	// (d) a throwing /api/v1 fallback must not mask the original /v1 error.
+	const server = http.createServer((req, res) => {
+		if (req.url?.startsWith("/v1/models")) {
+			res.writeHead(401, { "content-type": "application/json" });
+			return res.end(JSON.stringify({ error: "unauthorized" }));
+		}
+		// /api/v1/models: reset the socket to simulate a network error.
+		req.socket.destroy();
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+	const port = (server.address() as { port: number }).port;
+	try {
+		const ep = await fetchModelsFromEndpoint(
+			{ id: "local", host: "127.0.0.1", ports: [port], enabled: true },
+			port,
+			DEFAULT_SETTINGS,
+			new Map(),
+		);
+		check("original /v1 401 error survives a failed fallback", /401/.test(ep.error ?? ""), String(ep.error));
+	} finally {
+		server.close();
+	}
+}
+
 if (failures > 0) {
 	console.error(`openwebui tests failed: ${failures}`);
 	process.exit(1);

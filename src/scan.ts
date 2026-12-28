@@ -507,6 +507,28 @@ function isBasaltModelList(models: LlamaCppModel[]): boolean {
 	return models.some((m) => String(m.owned_by ?? "").toLowerCase() === "basalt");
 }
 
+/** True when the model rows carry a clear identifier for another supported
+ *  engine, so /api/config need not be consulted (e.g. llama.cpp, vLLM, gufo). */
+function hasEngineModelIdentity(models: LlamaCppModel[]): boolean {
+	const known = new Set([
+		"vllm",
+		"gufo",
+		"basalt",
+		"halogen",
+		"zinc",
+		"lmstudio",
+	]);
+	return models.some((m) => {
+		const owner = String(m.owned_by ?? "").toLowerCase();
+		if (known.has(owner)) return true;
+		if (m.meta?.n_ctx !== undefined || m.meta?.n_ctx_train !== undefined) return true;
+		if (m.max_model_len !== undefined || m.context_length !== undefined || m.context_window !== undefined) return true;
+		if (m.lmStudio !== undefined) return true;
+		if (String(m.owned_by ?? "").toLowerCase().includes("lmstudio")) return true;
+		return false;
+	});
+}
+
 /** Open-WebUI rows carry an `info` metadata card (`version_id`, `access_grants`,
  *  `params`, `meta.capabilities`) that no other supported server emits. */
 export function isOpenWebUIModelList(models: LlamaCppModel[]): boolean {
@@ -769,41 +791,71 @@ export async function fetchModelsFromEndpoint(
 		ok: false,
 	};
 	try {
-		// Generic /v1 first, then Open-WebUI's native /api/v1. Accept JSON model
-		// lists only: Open-WebUI answers 200 text/html for unknown SPA routes.
+		// Generic /v1 first; fall back to Open-WebUI's native /api/v1 only when
+		// /v1 did not yield a JSON model list (and is not a loading 503). Accept
+		// JSON model lists only: Open-WebUI answers 200 text/html for unknown SPA
+		// routes, and a failed fallback must never mask the original error.
+		const v1BaseUrl = serverRootUrl(srv, port, "v1");
+		const apiV1BaseUrl = serverRootUrl(srv, port, "api/v1");
+		const readModelList = (res: { status: number; body: string }): LlamaCppModel[] | undefined => {
+			if (res.status < 200 || res.status >= 300) return undefined;
+			const payload = parseJsonObject(res.body);
+			return payload && Array.isArray(payload.data) ? (payload.data as LlamaCppModel[]) : undefined;
+		};
 		let status = 0;
 		let body = "";
-		let apiBaseUrl = baseUrl;
-		let models: LlamaCppModel[] | undefined;
+		let apiBaseUrl = v1BaseUrl;
 		let apiFamily: "v1" | "api/v1" = "v1";
-		let firstErrorStatus = 0;
-		let firstErrorBody = "";
-		for (const candidate of [
-			{ family: "v1" as const, url: serverRootUrl(srv, port, "v1") },
-			{ family: "api/v1" as const, url: serverRootUrl(srv, port, "api/v1") },
-		]) {
-			const res = await httpGet(`${candidate.url}/models`, settings.discoveryTimeoutMs, srv.apiKey);
+		let models: LlamaCppModel[] | undefined;
+		let v1ContentType = "";
+		// Mount root (scheme + host + port + configured basePath).
+		const baseRoot = v1BaseUrl.replace(/\/v1\/?$/, "");
+		try {
+			const res = await httpGet(`${v1BaseUrl}/models`, settings.discoveryTimeoutMs, srv.apiKey);
 			status = res.status;
 			body = res.body;
-			apiBaseUrl = candidate.url;
-			apiFamily = candidate.family;
-			const payload = parseJsonObject(res.body);
-			if (res.status >= 200 && res.status < 300 && payload && Array.isArray(payload.data)) {
-				models = payload.data as LlamaCppModel[];
-				break;
+			v1ContentType = String(res.contentType ?? "").toLowerCase();
+			models = readModelList(res);
+		} catch (err) {
+			// Keep the network failure as the endpoint error; do not shadow it
+			// with a fallback error below.
+			ep.latencyMs = Date.now() - started;
+			const msg = err instanceof Error ? err.message : String(err);
+			ep.error = msg;
+			if (srv.probeDs4 && !isNetworkError(msg)) {
+				return probeDs4Server(ep, settings.discoveryTimeoutMs, srv.apiKey);
 			}
-			if (firstErrorStatus === 0) {
-				firstErrorStatus = res.status;
-				firstErrorBody = res.body;
+			return ep;
+		}
+		// Open-WebUI's native endpoint lives at /api/v1 on current builds. Only
+		// query it when /v1 did not answer with a JSON list, the server is not
+		// just loading (503) and /api/config identifies Open-WebUI (or /v1
+		// answered the SPA HTML page), so ordinary engines never see the probe.
+		let owuiConfig: { name?: string; version?: string } | undefined;
+		if (models === undefined && status !== 503) {
+			const htmlSpa = v1ContentType.includes("text/html");
+			owuiConfig = htmlSpa ? undefined : await fetchOpenWebUIConfig(baseRoot, settings.discoveryTimeoutMs, srv.apiKey);
+			const looksOpenWebUI = /open\s*webui/i.test(owuiConfig?.name ?? "");
+			if (htmlSpa || looksOpenWebUI) {
+				try {
+					const res = await httpGet(`${apiV1BaseUrl}/models`, settings.discoveryTimeoutMs, srv.apiKey);
+					const fallbackModels = readModelList(res);
+					if (fallbackModels !== undefined) {
+						models = fallbackModels;
+						status = res.status;
+						body = res.body;
+						apiBaseUrl = apiV1BaseUrl;
+						apiFamily = "api/v1";
+					}
+				} catch {
+					// Keep the original /v1 response as the endpoint error.
+				}
 			}
 		}
 		ep.latencyMs = Date.now() - started;
 		if (models) {
 			baseUrl = apiBaseUrl;
 			ep.baseUrl = baseUrl;
-		} else {
-			status = firstErrorStatus;
-			body = firstErrorBody;
 		}
 		if (!models) {
 			const trimmed = (body || "unknown error").slice(0, 200).replace(/\s+/g, " ");
@@ -821,16 +873,38 @@ export async function fetchModelsFromEndpoint(
 			}
 		}
 
-		// Mount root (scheme + host + port + configured basePath).
-		const baseRoot = serverRootUrl(srv, port, "v1").replace(/\/v1\/?$/, "");
 		const looksOpenWebUI = isOpenWebUIModelList(models);
-		const owuiConfig =
-			looksOpenWebUI || apiFamily === "api/v1"
-				? await fetchOpenWebUIConfig(baseRoot, settings.discoveryTimeoutMs, srv.apiKey)
-				: undefined;
+		// A plain /v1/models list without engine markers may still be Open-WebUI
+		// (older or proxy-shaped responses), so /api/config is consulted whenever
+		// the rows do not identify another supported engine.
+		if (
+			owuiConfig === undefined &&
+			(looksOpenWebUI || apiFamily === "api/v1" || !hasEngineModelIdentity(models))
+		) {
+			owuiConfig = await fetchOpenWebUIConfig(baseRoot, settings.discoveryTimeoutMs, srv.apiKey);
+		}
 		const isOpenWebUI = looksOpenWebUI
 			? owuiConfig?.name === undefined || /open\s*webui/i.test(owuiConfig.name)
 			: /open\s*webui/i.test(owuiConfig?.name ?? "");
+		// On an older /v1 family, prefer Open-WebUI's richer native list when the
+		// /v1 rows carry no metadata card (it supplies num_ctx and capabilities).
+		if (isOpenWebUI && apiFamily === "v1" && !looksOpenWebUI) {
+			try {
+				const res = await httpGet(`${apiV1BaseUrl}/models`, settings.discoveryTimeoutMs, srv.apiKey);
+				const rich = readModelList(res);
+				if (rich !== undefined && isOpenWebUIModelList(rich)) {
+					models = rich;
+					status = res.status;
+					body = res.body;
+					apiBaseUrl = apiV1BaseUrl;
+					apiFamily = "api/v1";
+					baseUrl = apiBaseUrl;
+					ep.baseUrl = baseUrl;
+				}
+			} catch {
+				// keep the working /v1 list
+			}
+		}
 
 		// Skip engine-specific probes for Open-WebUI. On its /api/v1 family the
 		// rich model list is Open-WebUI's own, not an LM Studio catalog.
@@ -914,7 +988,7 @@ export function modelsSignature(endpoints: EndpointResult[]): string {
 				})
 				.sort()
 				.join(",");
-			return `${r.host}:${r.port}:${r.ok ? r.server : r.loading ? "loading" : "down"}:${models}`;
+			return `${r.host}:${r.port}:${r.baseUrl}:${r.ok ? r.server : r.loading ? "loading" : "down"}:${models}`;
 		})
 		.join("|");
 }

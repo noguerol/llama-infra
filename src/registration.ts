@@ -124,8 +124,15 @@ function toPiModel(
 	// per-model override wins over num_ctx, then the server fallback, then 32,768.
 	if (kind === "openwebui") {
 		const displayName = cleanModelName(String(model.name || rawId));
+		const registeredId = `${displayName}${machineTag}`;
 		const serverFallback = normalizeContextWindow(srv.contextWindow);
-		const overrideCtx = normalizeContextWindow(modelOptionsFor(rawId)?.contextWindow);
+		// The Open-WebUI menu saves overrides under the registered id (which may
+		// differ from the raw server id), while hand-edited configs use the raw id
+		// or a legacy key. Accept both, and never let a raw-id match shadow the
+		// exact registered entry.
+		const overrideCtx = normalizeContextWindow(
+			modelOptions()[registeredId]?.contextWindow ?? modelOptionsFor(rawId)?.contextWindow,
+		);
 		const contextWindow =
 			overrideCtx ??
 			openWebUIContextOf(model) ??
@@ -134,14 +141,17 @@ function toPiModel(
 			serverFallback ??
 			DEFAULT_CONTEXT_WINDOW;
 		const { routerStatus: _routerStatus, cacheK: _cacheK, cacheV: _cacheV, ...commonOwui } = common;
+		// A server-reported max_tokens is still bounded by the effective context
+		// window (an override can lower the window below the reported limit).
+		const maxTokens = Math.min(model.max_tokens ?? settings.maxOutputTokens, contextWindow);
 		return {
 			...commonOwui,
-			id: `${displayName}${machineTag}`,
+			id: registeredId,
 			serverModelId: rawId,
 			name: `${displayName}${badgeSuffix(modelMeta, settings.showBadgesInNames)}`,
 			reasoning: false,
 			contextWindow,
-			maxTokens: model.max_tokens ?? Math.min(contextWindow, settings.maxOutputTokens),
+			maxTokens,
 			compat,
 		};
 	}

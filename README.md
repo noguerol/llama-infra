@@ -363,7 +363,7 @@ gufo models are registered with pi's `qwen-chat-template` thinking format, so pi
 
 ## Open-WebUI
 
-[Open-WebUI](https://openwebui.com) is a web UI and proxy over many providers, not a single inference engine. Its API layout varies between releases: current builds expose the OpenAI-compatible endpoints and rich model list under `/api/v1`, while other builds document `/v1` as the compatibility layer. llama-infra probes `/v1/models` first and `/api/v1/models` second, accepts only JSON model-list responses (Open-WebUI's SPA answers `200 text/html`), detects Open-WebUI from its `info` metadata card and `/api/config`, and keeps the API family that answered as the endpoint `baseUrl`.
+[Open-WebUI](https://openwebui.com) is a web UI and proxy over many providers, not a single inference engine. Its API layout varies between releases: current builds expose the OpenAI-compatible endpoints and rich model list under `/api/v1`, while other builds document `/v1` as the compatibility layer. llama-infra probes `/v1/models` first and falls back to `/api/v1/models` when `/v1` yields no JSON model list (and is not a loading `503`), accepts only JSON model-list responses (Open-WebUI's SPA answers `200 text/html`), detects Open-WebUI from its `info` metadata card and `/api/config` (also queried for a plain `/v1/models` list that carries no other engine identity), and keeps the API family that answered as the endpoint `baseUrl`. A failed fallback never hides the original `/v1` error, and the scan signature includes `baseUrl` so switching API families re-registers instead of leaving pi on the old URL.
 
 **Vision / input modalities** — Open-WebUI publishes booleans, not Pi modality arrays:
 
@@ -375,11 +375,13 @@ Models register as `["text"]`, with `"image"` added when `info.meta.capabilities
 
 **Context window — Open-WebUI-only overrides.** Open-WebUI usually does not publish context length in the model list; the value exists only on the per-model detail endpoint (`GET /api/v1/models/model?id=<id>` → `params.num_ctx`) and only when `num_ctx` is configured. Resolution order:
 
-1. `modelOptions[id].contextWindow` — per-model override (Open-WebUI models only; configured under the server menu → **🪟 Open-WebUI per-model context**).
+1. `modelOptions[id].contextWindow` — per-model override (Open-WebUI models only; configured under the server menu → **🪟 Open-WebUI per-model context**). The menu stores the override under the registered model id (`Name (host:port)`), and registration checks that exact key first, so an override saved from the menu applies even when the raw server id or display name differs; a raw-id or legacy key is still accepted.
 2. `num_ctx` found in the list payload (`params.num_ctx`, `info.params.num_ctx`, `num_ctx`).
 3. `params.num_ctx` from the per-model detail endpoint, only when `probeOpenWebUIContext: true` is enabled on the server.
 4. `servers[].contextWindow` — per-server Open-WebUI fallback (server menu → **🪟 Open-WebUI context fallback**).
 5. Built-in **32,768** fallback.
+
+The reported per-model output limit (`max_tokens`) is bounded by the resolved context window.
 
 The per-model detail probe is opt-in because it is an **N+1 request crawl** on every scan and can load large Open-WebUI instances; with the default `false`, a scan stays at the model-list requests, and models without context use the server fallback or 32,768. When enabled it skips models with list-reported context or an override, caps concurrency at 4, and tolerates 404/HTML/empty responses. These overrides are scoped to Open-WebUI and do not alter the context logic of other server kinds.
 
@@ -606,7 +608,7 @@ A model's output cap can be overridden per model with `modelOptions[id].maxToken
 2. the server-reported `max_tokens`, when the server publishes one.
 3. `settings.maxOutputTokens` — global fallback (default `32768`).
 
-The per-model override is then **clamped to the model's `contextWindow`**, so it can never register a cap larger than the served context (a server-reported `max_tokens` is used as-is).
+The per-model override is then **clamped to the model's `contextWindow`**, so it can never register a cap larger than the served context (a server-reported `max_tokens` is used as-is for other providers; Open-WebUI clamps it to the resolved context too, so an override or `num_ctx` can lower it).
 
 **Accepted keys** — `modelOptions` entries resolve the same three key forms everywhere (raw id, registered display id, legacy key), so an override survives rescans:
 

@@ -1085,6 +1085,13 @@ function contextWindowSummary(v?: number): string {
 async function showOpenWebUIContextMenu(ctx: ExtensionContext, srv: ServerConfig, deps: UiDeps): Promise<void> {
 	const config = shared.activeConfig!;
 	const models = openWebUIModels().filter((m) => m.endpoint?.serverId === srv.id);
+	// The server menu is only offered for detected Open-WebUI servers, but a
+	// config can change between menu open and this submenu; never edit another
+	// server kind's models here.
+	if (!serverIsOpenWebUI(srv.id)) {
+		ctx.ui.notify("🪟 Open-WebUI was not detected on this server on the last scan", "warning");
+		return;
+	}
 	for (;;) {
 		const items: Array<{ value: string; label: string; description?: string }> = [];
 		for (const m of models) {
