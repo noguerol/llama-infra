@@ -1,8 +1,10 @@
 // Standalone behavior test for llama-infra runtime request defaults.
 // Run: node --experimental-strip-types test/runtime.test.ts
 
-import { DEFAULT_PROVIDER_TIMEOUT_MS } from "../src/core.ts";
-import { restoreRegisteredResponseModel, toServerRequestModel, withLocalRuntimeDefaults } from "../src/runtime.ts";
+import { createServer } from "node:http";
+import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_SETTINGS, setActiveConfig, shared } from "../src/core.ts";
+import { createLongTimeoutOpenAICompletionsStream, restoreRegisteredResponseModel, toServerRequestModel, withLocalRuntimeDefaults } from "../src/runtime.ts";
+import type { InfraConfig } from "../src/types.ts";
 
 let failures = 0;
 
@@ -88,6 +90,80 @@ console.log("runtime: streamed assistant messages keep the registered model id")
 		restoreRegisteredResponseModel(unchanged, raw, raw).message.model === raw,
 	);
 }
+
+console.log("runtime: streamed turn keeps the registered id on the wire and in the message");
+await (async () => {
+	const raw = "acme/my-model";
+	const servedVersion = "acme/my-model-2026";
+	const registered = "my-model (owui:3000)";
+	const seen: Array<Record<string, any>> = [];
+	const server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (chunk) => (body += chunk));
+		req.on("end", () => {
+			try {
+				seen.push(JSON.parse(body || "{}"));
+			} catch {
+				seen.push({});
+			}
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+			const chunk = (delta: unknown, finish: string | null) =>
+				`data: ${JSON.stringify({
+					id: "chatcmpl-runtime",
+					object: "chat.completion.chunk",
+					created: 1,
+					model: servedVersion,
+					choices: [{ index: 0, delta, finish_reason: finish }],
+				})}\n\n`;
+			res.write(chunk({ role: "assistant", content: "ok" }, null));
+			res.write(chunk({}, "stop"));
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = (server.address() as { port: number }).port;
+	try {
+		setActiveConfig({ servers: [], settings: { ...DEFAULT_SETTINGS }, modelOptions: {} } as InfraConfig);
+		shared.serverModelIds.clear();
+		shared.serverModelIds.set(registered, raw);
+		const model: any = {
+			id: registered,
+			name: "my-model",
+			api: "openai-completions",
+			provider: "llama-infra",
+			baseUrl: `http://127.0.0.1:${port}/v1`,
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 32768,
+			maxTokens: 8192,
+			compat: { maxTokensField: "max_tokens", supportsUsageInStreaming: true, supportsStrictMode: false },
+		};
+		const events: any[] = [];
+		const stream = createLongTimeoutOpenAICompletionsStream(
+			model,
+			{ messages: [{ role: "user", content: "hi" }] },
+			{ apiKey: "no-auth", maxTokens: 1024 },
+		);
+		for await (const event of stream) events.push(event);
+		await stream.result();
+		check("stream request sends the raw server id", seen[0]?.model === raw, String(seen[0]?.model));
+		const start = events.find((e) => e?.type === "start");
+		const done = events.find((e) => e?.type === "done");
+		check("stream start carries the registered id", start?.partial?.model === registered, String(start?.partial?.model));
+		check("stream final message carries the registered id", done?.message?.model === registered, String(done?.message?.model));
+		check(
+			"server-reported responseModel stays untouched",
+			start?.partial?.responseModel === servedVersion && done?.message?.responseModel === servedVersion,
+			`start=${start?.partial?.responseModel} done=${done?.message?.responseModel}`,
+		);
+		check("stream produced visible text", events.some((e) => e?.type === "text_delta" && e.delta === "ok"));
+		check("no stream error", events.every((e) => e?.type !== "error"), JSON.stringify(events.find((e) => e?.type === "error")?.error?.errorMessage ?? events).slice(0, 300));
+	} finally {
+		server.close();
+	}
+})();
 
 if (failures > 0) {
 	console.error(`runtime defaults tests failed: ${failures}`);
