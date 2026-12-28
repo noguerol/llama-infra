@@ -104,10 +104,12 @@ export class WarmupStatus {
 	private key: string;
 	private doneClearMs: number;
 	private timer: ReturnType<typeof setTimeout> | undefined;
+	private showFooter: () => boolean;
 
-	constructor(key = "warmup", doneClearMs = 3000) {
+	constructor(key = "warmup", doneClearMs = 3000, showFooter: () => boolean = () => true) {
 		this.key = key;
 		this.doneClearMs = doneClearMs;
+		this.showFooter = showFooter;
 	}
 
 	bind(ui: { setStatus: (key: string, text: string | undefined) => void }): void {
@@ -131,6 +133,10 @@ export class WarmupStatus {
 
 	handle(ev: WarmupEvent): void {
 		if (!this.ui) return;
+		if (!this.showFooter()) {
+			this.clearNow();
+			return;
+		}
 		switch (ev.type) {
 			case "start":
 				this.clearNow();
@@ -150,6 +156,11 @@ export class WarmupStatus {
 				this.clearSoon(this.doneClearMs);
 				break;
 		}
+	}
+
+	/** Re-evaluate visibility (e.g. after the footer was toggled). */
+	refresh(_ui?: { setStatus: (key: string, text: string | undefined) => void }): void {
+		if (!this.showFooter()) this.clearNow();
 	}
 
 	dispose(): void {

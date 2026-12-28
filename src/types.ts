@@ -92,6 +92,12 @@ export interface SettingsConfig {
 	metricsPollMs: number;
 	includeUnloadedRouterModels: boolean;
 	showBadgesInNames: boolean;
+	/** Whether llama-infra writes anything to pi's footer status line (model-count
+	 *  badge, speed metrics, energy cost, warmup indicator, testing status).
+	 *  When false all footer output is suppressed and footer-only work (speed
+	 *  tracker and /metrics polling) is skipped; long-lived accounting such as
+	 *  usage.cost/energy and prompt warmup still runs. Default: true. */
+	showFooter: boolean;
 	/** Display currency for energy costs (default: eur). */
 	currency: Currency;
 	/** Whether the footer shows accumulated energy cost (default: true). */
