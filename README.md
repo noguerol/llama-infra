@@ -35,7 +35,7 @@ Anything else (Ollama, cloud APIs…) is out of scope — use pi's built-in prov
 - **Single-model & router modes** — llama.cpp single-model mode (one GGUF per instance) and router mode (multiple models per server, with per-model status and args)
 - **Long local generations** — discovered models are registered with up to **32,768 output tokens** (bounded by the model/server context) and llama-infra OpenAI-compatible requests enforce a **20 minute** timeout floor so slow local runs don't get cut early by pi defaults
 - **Per-model metadata badges** — 👁️ vision (mmproj / modalities), 🚀 drafter (speculative decoding), 🗜️ quant tag from GGUF filename, 🧠 KV cache quantization (from server args or `/proc`)
-- **Live speed & metrics** — a constantly updating footer reading of the active model's prefill (⚡, or its time-to-first-token when the prompt is too short/cached to measure a throughput) and generation (🔥) token speed, measured straight from the stream (~10 updates/s, same accounting as trimegisto's `↑prefill ↓decode`); when pi is idle it also mirrors other clients the server's `/metrics` endpoint reports. Lives in the footer's status line, so no extra terminal row is taken. Works even without `--metrics`
+- **Live speed & metrics** — a constantly updating footer reading of the active model's prefill (⚡, or its time-to-first-token when the prompt is too short/cached to measure a throughput) and generation (🔥) token speed, measured straight from the stream (~10 updates/s, same accounting as trimegisto's `↑prefill ↓decode`); when pi is idle it also mirrors other clients the server's `/metrics` endpoint reports. Lives in the footer's status line, so no extra terminal row is taken. Works even without `--metrics`; set `settings.showFooter: false` to hide all footer output and skip the speed/metrics work (cost accounting and prompt warmup still run)
 - **Energy cost (💰)** — local models report no per-token cost, so llama-infra estimates the **electricity** the inference consumed: configure each machine's power draw (kW) and tariff (per kWh) once, and every assistant message carries a realistic `usage.cost.total` (kW × €/kWh × measured request time) — pi's native cost footer, session stats and any consumer reading usage (e.g. trimegisto agents) all show it. Currency selector: USD / EUR / GBP / CNY
 - **Thinking budgets** — llama.cpp accepts `thinking_budget_tokens` per request; configure budgets per thinking level (minimal/low/medium/high/xhigh/max) per model; models with budgets are registered with reasoning enabled. llama.cpp-family models are registered with the `qwen-chat-template` thinking format, so pi also sends `chat_template_kwargs.enable_thinking` and the **off** level actually stops reasoning (required for halogen, which defaults to `xhigh`)
 - **Header warmup** — pre-caches the system prompt KV on llama.cpp-family servers so the first real request is faster
@@ -439,7 +439,7 @@ The main config menu branches into submenus:
 - **🧪 Test** — connectivity test of all configured servers
 - **🧠 Thinking budgets** — configure the per-model budget field (auto per engine, e.g. `thinking_token_budget` on vLLM, or `none`/`off` to send none on servers that reject it) and per-level token budgets
 - **📈 Metrics** — enable/disable footer metrics, server poll interval
-- **⚙️ Settings** — opens a native settings panel (the same UI as pi's own `/settings`): one row per option with its current value, a help line under the list explaining the highlighted option, Enter/Space to change, fuzzy search, Esc to go back. Covers discovery timeout, poll interval/budget, background rescan, startup grace, fail limit, vision detection, prefix model IDs, name badges, unloaded router models, max output tokens, request timeout, header warmup
+- **⚙️ Settings** — opens a native settings panel (the same UI as pi's own `/settings`): one row per option with its current value, a help line under the list explaining the highlighted option, Enter/Space to change, fuzzy search, Esc to go back. Covers discovery timeout, poll interval/budget, background rescan, startup grace, fail limit, vision detection, prefix model IDs, name badges, footer line, unloaded router models, max output tokens, request timeout, header warmup
 - **♻️ Reset settings** — restore all discovery settings to their defaults
 - **ℹ️ About** — extension info
 
@@ -527,6 +527,7 @@ Everything is configurable through the UI, but the persisted file is `~/.pi/agen
     "detectVision": true,
     "prefixModelIds": true,
     "showBadgesInNames": true,
+    "showFooter": true,
     "includeUnloadedRouterModels": false,
     "warmup": true,
     "metricsEnabled": true,
@@ -580,6 +581,7 @@ Everything is configurable through the UI, but the persisted file is `~/.pi/agen
 | `detectVision` | `true` | Scan `/proc` for `--mmproj` + read server-reported modalities |
 | `prefixModelIds` | `true` | Append the machine tag `(host:port)` to model ids; OFF keeps bare names and only disambiguates collisions |
 | `showBadgesInNames` | `true` | Append 👁️🚀💤 badges to model display names |
+| `showFooter` | `true` | Show llama-infra output in pi's footer status line (`🦙(n)` count, ⚡/🔥 speed, 💰 cost, ☕ warmup, testing marks). `false` clears/suppresses all of it and skips speed-tracker and `/metrics` work; energy cost accounting (`usage.cost.total`) and prompt warmup still run |
 | `includeUnloadedRouterModels` | `false` | Router mode: list models that are not currently loaded |
 | `maxOutputTokens` | `32768` | Global fallback for every model's `maxTokens`. A server-reported `max_tokens` and the per-model `modelOptions[id].maxTokens` override take precedence, and the result is clamped to the model's `contextWindow` (see [Per-model output cap](#per-model-output-cap-maxtokens)) |
 | `contextMarginRatio` | `0` | Share of the context window shaved off before advertising it to pi (`0.04` = 4%, e.g. 10486 tokens on a 262144 window). pi accounts for the trailing messages with `chars/4`, so it can believe a session still fits while the real prompt is already over the window; a margin moves pi's compaction threshold earlier and absorbs that error. Never shaves less than 1024 tokens when non-zero, capped at half the window. The same value is what llama-infra clamps against |

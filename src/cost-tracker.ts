@@ -29,6 +29,8 @@ export interface CostDeps {
 	currency: () => Currency;
 	/** Resolve the cost profile for the current model (null = no estimation). */
 	profileFor: (ctx: ExtensionContext | undefined) => CostProfile | null;
+	/** Whether llama-infra may write to pi's footer status line (default: true). */
+	showFooter?: () => boolean;
 }
 
 export interface CostSnapshot {
@@ -49,9 +51,14 @@ export function formatCostSuffix(snap: CostSnapshot, currency: Currency): string
 }
 
 /** Push the cost line to pi's status footer (or clear it). */
-function renderCostStatus(ctx: ExtensionContext | undefined, snap: CostSnapshot, currency: Currency): void {
+function renderCostStatus(
+	ctx: ExtensionContext | undefined,
+	snap: CostSnapshot,
+	currency: Currency,
+	showFooter = true,
+): void {
 	if (!ctx || !ctx.ui) return;
-	const text = formatCostSuffix(snap, currency);
+	const text = showFooter ? formatCostSuffix(snap, currency) : "";
 	try {
 		ctx.ui.setStatus(COST_STATUS_KEY, text || undefined);
 	} catch {
@@ -116,7 +123,7 @@ export function createCostTracker(deps: CostDeps) {
 			const role = (message as { role?: string } | undefined)?.role;
 			if (role !== "assistant") return 0;
 			const charged = chargeRequest(ctx, at);
-			renderCostStatus(ctx ?? lastCtx, this.snapshot(), deps.currency());
+			renderCostStatus(ctx ?? lastCtx, this.snapshot(), deps.currency(), deps.showFooter?.() !== false);
 			return charged;
 		},
 
@@ -136,10 +143,15 @@ export function createCostTracker(deps: CostDeps) {
 			};
 		},
 
+		/** Re-render the accumulated cost line (e.g. after footer visibility changed). */
+		refreshStatus(ctx?: ExtensionContext): void {
+			renderCostStatus(ctx ?? lastCtx, this.snapshot(), deps.currency(), deps.showFooter?.() !== false);
+		},
+
 		/** Reset the session accumulator (model switch / session start). */
 		reset(ctx?: ExtensionContext): void {
 			reset();
-			renderCostStatus(ctx ?? lastCtx, this.snapshot(), deps.currency());
+			renderCostStatus(ctx ?? lastCtx, this.snapshot(), deps.currency(), deps.showFooter?.() !== false);
 		},
 	};
 }
