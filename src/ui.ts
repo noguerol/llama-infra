@@ -415,6 +415,7 @@ export async function showConfigMenu(ctx: ExtensionContext, deps: UiDeps): Promi
 				if (ok) {
 					config.settings = { ...DEFAULT_SETTINGS };
 					saveConfig(config);
+					deps.refreshFooter(ctx);
 					ctx.ui.notify("♻️ Settings reset to defaults", "info");
 					await deps.rescan(ctx);
 				}

@@ -542,17 +542,17 @@ export default function (pi: ExtensionAPI) {
 
 	/** Apply the current footer visibility to all footer producers immediately. */
 	function refreshFooter(ctx?: ExtensionContext): void {
-		const uiCtx = ctxHasUI(ctx) ? ctx : uiCtx();
-		updateStatusFooter(uiCtx);
+		const target = ctxHasUI(ctx) ? ctx : uiCtx();
+		updateStatusFooter(target);
 		if (!config.settings.showFooter) {
-			speedApi?.stop(uiCtx);
-			metricsApi?.stop(uiCtx);
+			speedApi?.stop(target);
+			metricsApi?.stop(target);
 		} else if (config.settings.metricsEnabled) {
-			void ensureSpeed().then((s) => s?.start(uiCtx));
-			void ensureMetrics().then((m) => m.start(uiCtx));
+			void ensureSpeed().then((s) => s?.start(target));
+			void ensureMetrics().then((m) => m.start(target));
 		}
-		warm?.status.refresh(uiCtx);
-		costApi?.refreshStatus(uiCtx);
+		warm?.status.refresh(target);
+		costApi?.refreshStatus(target);
 	}
 
 	async function toggleMetrics(ctx: ExtensionContext) {
