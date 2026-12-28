@@ -52,6 +52,7 @@ export const DEFAULT_SETTINGS: SettingsConfig = {
 	metricsPollMs: 5000,
 	includeUnloadedRouterModels: false,
 	showBadgesInNames: true,
+	showFooter: true,
 	currency: "eur",
 	costTracking: true,
 	autoSelectModel: true,

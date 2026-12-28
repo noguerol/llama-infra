@@ -156,6 +156,7 @@ export interface UiDeps {
 	toggleMetrics: (ctx: ExtensionContext) => Promise<void>;
 	restartMetricsPolling: (ctx: ExtensionContext) => void;
 	updateStatusFooter: (ctx?: ExtensionContext) => void;
+	refreshFooter: (ctx?: ExtensionContext) => void;
 }
 
 // ── Quick status ───────────────────────────────────────────────────────────
@@ -266,6 +267,7 @@ const SETTING_LABELS: Record<string, string> = {
 	detectVision: "Vision detection",
 	prefixModelIds: "Prefix model IDs",
 	showBadgesInNames: "Badges in names",
+	showFooter: "Footer line",
 	includeUnloadedRouterModels: "Include unloaded models",
 	maxOutputTokens: "Max output tokens",
 	requestTimeoutMs: "Request timeout",
@@ -413,6 +415,7 @@ export async function showConfigMenu(ctx: ExtensionContext, deps: UiDeps): Promi
 				if (ok) {
 					config.settings = { ...DEFAULT_SETTINGS };
 					saveConfig(config);
+					deps.refreshFooter(ctx);
 					ctx.ui.notify("♻️ Settings reset to defaults", "info");
 					await deps.rescan(ctx);
 				}
@@ -642,7 +645,7 @@ async function showServerMenu(ctx: ExtensionContext, srv: ServerConfig, deps: Ui
 				break;
 			}
 			case "test": {
-				ctx.ui.setStatus("llama-infra", "🧪 testing…");
+				if (config.settings.showFooter) ctx.ui.setStatus("llama-infra", "🧪 testing…");
 				const localServers = config.settings.detectVision ? scanLocalServers() : new Map();
 				const results = await Promise.all(
 					srv.ports.map((port) => fetchModelsFromEndpoint(srv, port, config.settings, localServers)),
@@ -1182,6 +1185,13 @@ async function showSettingsMenu(ctx: ExtensionContext, deps: UiDeps): Promise<vo
 			values: ON_OFF,
 		},
 		{
+			id: "showFooter",
+			label: "Footer line",
+			description: "Show llama-infra output in pi's footer status line (model-count badge, ⚡/🔥 speed, 💰 cost, ☕ warmup). OFF hides all of it and skips speed/metrics computation; cost accounting and prompt warmup keep running.",
+			currentValue: onOff(s.showFooter),
+			values: ON_OFF,
+		},
+		{
 			id: "includeUnloadedRouterModels",
 			label: "Include unloaded models",
 			description: "In router mode, also list models the server knows about but has not loaded (slower to switch to).",
@@ -1233,6 +1243,7 @@ const durationOpts: Record<string, number[]> = {
 					case "detectVision":
 					case "prefixModelIds":
 					case "showBadgesInNames":
+					case "showFooter":
 					case "includeUnloadedRouterModels":
 					case "autoSelectModel":
 					case "warmup":
@@ -1253,6 +1264,7 @@ const durationOpts: Record<string, number[]> = {
 					}
 				}
 				saveConfig(config);
+				if (id === "showFooter" || id === "metricsEnabled") deps.refreshFooter(ctx);
 				ctx.ui.notify(`⚙️ ${settingLabel(id)} = ${value}`, "info");
 			},
 			onRerun: rescanOn,
@@ -1270,7 +1282,7 @@ export async function testConnectivity(ctx: ExtensionContext): Promise<void> {
 		ctx.ui.notify("🧪 No enabled servers to test", "warning");
 		return;
 	}
-	ctx.ui.setStatus("llama-infra", "🧪 testing…");
+	if (config.settings.showFooter) ctx.ui.setStatus("llama-infra", "🧪 testing…");
 	const localServers = config.settings.detectVision ? scanLocalServers() : new Map();
 	const all: EndpointResult[] = [];
 	for (const srv of enabled) {
@@ -1291,5 +1303,5 @@ export async function testConnectivity(ctx: ExtensionContext): Promise<void> {
 		}
 	}
 	ctx.ui.notify(lines.join("\n"), "info");
-	ctx.ui.setStatus("llama-infra", undefined);
+	if (config.settings.showFooter) ctx.ui.setStatus("llama-infra", undefined);
 }

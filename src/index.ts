@@ -84,7 +84,7 @@ export default function (pi: ExtensionAPI) {
 	// factory returns, so these resolves race the first discoverAndRegister().
 	void loadScan();
 	void loadReg();
-	if (config.settings.metricsEnabled) {
+	if (config.settings.metricsEnabled && config.settings.showFooter) {
 		void loadMetrics();
 		void loadSpeed();
 	}
@@ -122,6 +122,7 @@ export default function (pi: ExtensionAPI) {
 			enabled: () => config.settings.costTracking,
 			currency: () => config.settings.currency,
 			profileFor: (ctx) => costProfileFor(ctx),
+			showFooter: () => config.settings.showFooter,
 		});
 
 	// ── Internal state ────────────────────────────────────────────────────
@@ -508,7 +509,7 @@ export default function (pi: ExtensionAPI) {
 
 	async function rescan(ctx?: ExtensionContext) {
 		if (!extensionActive) return;
-		if (ctxHasUI(ctx)) ctx.ui.setStatus(STATUS_KEY, "🔎");
+		if (ctxHasUI(ctx) && config.settings.showFooter) ctx.ui.setStatus(STATUS_KEY, "🔎");
 		stopPolling();
 		registerEmptyProvider();
 		const r = await discoverAndRegister();
@@ -519,6 +520,10 @@ export default function (pi: ExtensionAPI) {
 
 	function updateStatusFooter(ctx?: ExtensionContext) {
 		if (!ctxHasUI(ctx)) return;
+		if (!config.settings.showFooter) {
+			ctx.ui.setStatus(STATUS_KEY, undefined);
+			return;
+		}
 		if (shared.registeredCount > 0) {
 			ctx.ui.setStatus(STATUS_KEY, `🦙(${shared.registeredCount})`);
 		} else if (shared.lastScan?.endpoints.some((e) => e.loading)) {
@@ -530,10 +535,30 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	/** True when footer metrics may run (enabled and the footer is visible). */
+	function footerMetricsActive(): boolean {
+		return config.settings.metricsEnabled && config.settings.showFooter;
+	}
+
+	/** Apply the current footer visibility to all footer producers immediately. */
+	function refreshFooter(ctx?: ExtensionContext): void {
+		const target = ctxHasUI(ctx) ? ctx : uiCtx();
+		updateStatusFooter(target);
+		if (!config.settings.showFooter) {
+			speedApi?.stop(target);
+			metricsApi?.stop(target);
+		} else if (config.settings.metricsEnabled) {
+			void ensureSpeed().then((s) => s?.start(target));
+			void ensureMetrics().then((m) => m.start(target));
+		}
+		warm?.status.refresh(target);
+		costApi?.refreshStatus(target);
+	}
+
 	async function toggleMetrics(ctx: ExtensionContext) {
 		config.settings.metricsEnabled = !config.settings.metricsEnabled;
 		saveConfig(config);
-		if (config.settings.metricsEnabled) {
+		if (footerMetricsActive()) {
 			await ensureSpeed().then((s) => s?.start(ctx));
 			const m = await ensureMetrics();
 			m.start(ctx);
@@ -548,23 +573,23 @@ export default function (pi: ExtensionAPI) {
 	function restartMetricsPolling(ctx: ExtensionContext) {
 		if (!metricsApi) return;
 		metricsApi.stop(ctx);
-		if (config.settings.metricsEnabled) metricsApi.start(ctx);
+		if (footerMetricsActive()) metricsApi.start(ctx);
 	}
 
 	// ── Live speed + energy cost: per-call timing (before id rewrite) ─────
 	pi.on("before_provider_request", (_event, ctx) => {
-		speedApi?.onRequest(ctx, Date.now());
+		if (footerMetricsActive()) speedApi?.onRequest(ctx, Date.now());
 		costApi?.onRequest(ctx, Date.now());
 		return undefined;
 	});
 
 	// ── Live speed: stream events (token arrivals, message/turn ends) ────
 	pi.on("message_update", (event, ctx) => {
-		speedApi?.onToken(ctx, event.assistantMessageEvent, Date.now());
+		if (footerMetricsActive()) speedApi?.onToken(ctx, event.assistantMessageEvent, Date.now());
 	});
 
 	pi.on("message_end", (event, ctx) => {
-		speedApi?.onMessageEnd(ctx, event.message, Date.now());
+		if (footerMetricsActive()) speedApi?.onMessageEnd(ctx, event.message, Date.now());
 
 		// Inject the energy cost of THIS request into usage.cost.total so pi's
 		// native cost footer, session stats and any consumer reading usage
@@ -583,7 +608,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("turn_end", (_event, ctx) => {
-		speedApi?.onTurnEnd(ctx);
+		if (footerMetricsActive()) speedApi?.onTurnEnd(ctx);
 	});
 
 	// ── Hook -1: tools-aware request-time max_tokens clamp ────────────────
@@ -754,7 +779,7 @@ export default function (pi: ExtensionAPI) {
 		if (!config.settings.warmup) return undefined;
 		if (!warm) {
 			const m = await loadWarmer();
-			const status = new m.WarmupStatus("warmup-llama-infra");
+			const status = new m.WarmupStatus("warmup-llama-infra", 3000, () => config.settings.showFooter);
 			const warmer = new m.PromptWarmer({
 				provider: PROVIDER_NAME,
 				cacheFile: join(homedir(), ".pi", "agent", "warmup-llama-infra.json"),
@@ -781,7 +806,7 @@ export default function (pi: ExtensionAPI) {
 							return false; // post-shutdown ctx (live `model` getter throws)
 						}
 					},
-					enabled: () => config.settings.metricsEnabled,
+					enabled: () => footerMetricsActive(),
 				});
 			}
 		}
@@ -794,7 +819,7 @@ export default function (pi: ExtensionAPI) {
 			metricsApi = m.createMetrics({
 				isActive: () => extensionActive,
 				pollIntervalMs: () => config.settings.metricsPollMs,
-				enabled: () => config.settings.metricsEnabled,
+				enabled: () => footerMetricsActive(),
 				onServerState: (ctx, st) => {
 					speedApi?.onServerState(ctx, st);
 				},
@@ -833,6 +858,7 @@ export default function (pi: ExtensionAPI) {
 				toggleMetrics,
 				restartMetricsPolling,
 				updateStatusFooter,
+				refreshFooter,
 			};
 			switch (sub) {
 				case "":
@@ -891,7 +917,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		currentThinkingLevel = ctx.thinkingLevel;
 		try {
-			if (config.settings.metricsEnabled) {
+			if (footerMetricsActive()) {
 				await ensureSpeed().then((s) => s?.start(ctx));
 				const m = await ensureMetrics();
 				m.start(ctx);
@@ -932,7 +958,7 @@ export default function (pi: ExtensionAPI) {
 		metricsApi?.resetForModelSwitch();
 		costApi?.reset(ctx);
 		try {
-			if (config.settings.metricsEnabled) {
+			if (footerMetricsActive()) {
 				await ensureSpeed().then((s) => s?.start(ctx));
 				const m = await ensureMetrics();
 				m.start(ctx);
